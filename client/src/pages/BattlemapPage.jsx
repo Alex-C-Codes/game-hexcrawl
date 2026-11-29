@@ -287,6 +287,7 @@ export default function EditorPage() {
         <button className="tool-btn" data-tool="wall">Wall <span className="key">W</span></button>
         <button className="tool-btn" data-tool="door">Door <span className="key">D</span></button>
         <button className="tool-btn" data-tool="secret">Secret <span className="key">S</span></button>
+        <button className="tool-btn" data-tool="window">Window <span className="key">I</span></button>
         <button className="tool-btn" data-tool="marker">Marker <span className="key">M</span></button>
         <button className="tool-btn" data-tool="token">Token <span className="key">T</span></button>
         <button className="tool-btn" data-tool="note">Note <span className="key">N</span></button>
@@ -369,7 +370,7 @@ export default function EditorPage() {
         </div>
       )}
 
-      {(wallBarOpen || ['wall', 'door', 'secret'].includes(activeTool)) && (
+      {(wallBarOpen || ['wall', 'door', 'secret', 'window'].includes(activeTool)) && (
         <div id="token-subtoolbar">
           <span className="mst-label">Walls</span>
           <button className={`mst-btn${wallStyle.auto ? ' active' : ''}`} onClick={() => applyWallStyle({ auto: !wallStyle.auto })}
@@ -386,7 +387,7 @@ export default function EditorPage() {
             <button key={k} className={`mst-btn${wallStyle.weight === k ? ' active' : ''}`} onClick={() => applyWallStyle({ weight: k })}>{label}</button>
           ))}
           <div className="tbsep" />
-          <span className="mst-hint">Wall tile and Wall tool draw the same walls · Doors cut openings · Saved with the map</span>
+          <span className="mst-hint">Wall tile and Wall tool draw the same walls · Doors cut openings · Windows sit in walls · Saved with the map</span>
         </div>
       )}
 

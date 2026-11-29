@@ -7,6 +7,8 @@ const TILES = {
   air:         { label: 'Open Air',   color: '#8a9ec0', passable: true,  cat: 'Terrain',   sym: null, pattern: 'air' },
   water:       { label: 'Water',      color: '#1a3a5a', passable: false, cat: 'Terrain',   sym: null, pattern: 'water' },
   lava:        { label: 'Lava',       color: '#7a1a0a', passable: false, cat: 'Terrain',   sym: null, pattern: 'lava' },
+  slime:       { label: 'Green Slime', color: '#4f8a1e', passable: true,  cat: 'Terrain',   sym: null, pattern: 'ooze', difficult: true },
+  poison:      { label: 'Poison Pool', color: '#3a5a1a', passable: true,  cat: 'Terrain',   sym: null, pattern: 'ooze', difficult: true },
   pit:         { label: 'Pit',        color: '#080706', passable: false, cat: 'Terrain',   sym: null, pattern: 'pit' },
   // Floors — `pattern` picks a texture in drawTilePattern(); `difficult` adds a corner flag
   floor:       { label: 'Floor',         color: '#7a6a58', passable: true, cat: 'Floors', sym: null },
@@ -66,12 +68,21 @@ Object.assign(TILES, {
   wall_walk:   { label: 'Wall Walk',        color: '#7a746a', passable: true,  cat: 'Fortifications', sym: null, pattern: 'ashlar', fort: true },
   ruined_wall: { label: 'Ruined Wall',      color: '#6a665e', passable: true,  cat: 'Fortifications', sym: null, pattern: 'ruin',   fort: true, difficult: true },
 });
-const TILE_CATS = ['Floors', 'Nature', 'Roofs', 'Fortifications', 'Terrain', 'Structure', 'Feature', 'Markers'];
+// Steampunk / dieselpunk / arcanepunk floors
+Object.assign(TILES, {
+  brass_plate: { label: 'Brass Plating',   color: '#9a7a3a', passable: true, cat: 'Industrial', sym: null, pattern: 'plates' },
+  rust_plate:  { label: 'Rusted Steel',    color: '#5e5a54', passable: true, cat: 'Industrial', sym: null, pattern: 'plates' },
+  tread_plate: { label: 'Tread Plate',     color: '#6a6e72', passable: true, cat: 'Industrial', sym: null, pattern: 'tread' },
+  catwalk:     { label: 'Catwalk Grating', color: '#3a3c3e', passable: true, cat: 'Industrial', sym: null, pattern: 'catwalk' },
+  hazard:      { label: 'Hazard Stripes',  color: '#d8a818', passable: true, cat: 'Industrial', sym: null, pattern: 'hazard' },
+  conduit:     { label: 'Arcane Conduit',  color: '#1c1a26', passable: true, cat: 'Industrial', sym: null, pattern: 'conduit' },
+});
+const TILE_CATS = ['Floors', 'Nature', 'Roofs', 'Fortifications', 'Industrial', 'Terrain', 'Structure', 'Feature', 'Markers'];
 const STONE_COLOR = '#1e1c19';
 
 // ── Level system ───────────────────────────────────────────────────────────────
 function createLevel(name) {
-  return { id: crypto.randomUUID(), name, height: 10, grid: new Map(), doors: new Set(), secretDoors: new Set(), walls: new Set(), markers: [], tokens: [], textboxes: [], props: [], undo: [], redo: [] };
+  return { id: crypto.randomUUID(), name, height: 10, grid: new Map(), doors: new Set(), secretDoors: new Set(), windows: new Set(), walls: new Set(), markers: [], tokens: [], textboxes: [], props: [], undo: [], redo: [] };
 }
 
 // ── Content tokens — library articles / items / creatures dropped onto squares ──
@@ -101,6 +112,7 @@ let mapName = 'Untitled Dungeon';
 let grid        = levels[0].grid;
 let doors       = levels[0].doors;
 let secretDoors = levels[0].secretDoors;
+let windows     = levels[0].windows;
 let walls       = levels[0].walls;
 let markers     = levels[0].markers;
 const markerTool = { type: 'number', color: '#c9a84c' };
@@ -174,6 +186,7 @@ function commitLevel() {
   levels[currentLevelIdx].grid        = grid;
   levels[currentLevelIdx].doors       = doors;
   levels[currentLevelIdx].secretDoors = secretDoors;
+  levels[currentLevelIdx].windows     = windows;
   levels[currentLevelIdx].walls       = walls;
   levels[currentLevelIdx].markers     = markers;
   levels[currentLevelIdx].tokens      = tokens;
@@ -196,6 +209,7 @@ function loadLevelRefs(lv) {
   window.__editorOnPropSelect?.(null);
   notifyTextboxSelect();
   grid = lv.grid; doors = lv.doors; secretDoors = lv.secretDoors; walls = lv.walls;
+  windows = lv.windows ?? (lv.windows = new Set());
   markers = lv.markers ?? [];
   tokens  = lv.tokens  ?? (lv.tokens = []);
   undoStack = lv.undo; redoStack = lv.redo;
@@ -245,6 +259,7 @@ function duplicateLevel(idx = currentLevelIdx) {
   copy.grid        = new Map(src.grid);
   copy.doors       = new Set(src.doors);
   copy.secretDoors = new Set(src.secretDoors);
+  copy.windows     = new Set(src.windows || []);
   copy.walls       = new Set(src.walls);
   const fresh = list => (list || []).map(o => ({ ...structuredClone(o), id: crypto.randomUUID() }));
   copy.markers   = fresh(src.markers);
@@ -467,7 +482,7 @@ function renderSection() {
 }
 
 // ── Undo / redo ────────────────────────────────────────────────────────────────
-function snapshot() { return { g: new Map(grid), d: new Set(doors), sd: new Set(secretDoors), w: new Set(walls), mk: markers.map(m => ({...m})), tk: tokens.map(t => ({...t})), tb: textboxes.map(t => ({...t})), pr: props.map(p => ({...p})) }; }
+function snapshot() { return { g: new Map(grid), d: new Set(doors), sd: new Set(secretDoors), wn: new Set(windows), w: new Set(walls), mk: markers.map(m => ({...m})), tk: tokens.map(t => ({...t})), tb: textboxes.map(t => ({...t})), pr: props.map(p => ({...p})) }; }
 
 function saveUndo() {
   undoStack.push(snapshot());
@@ -482,6 +497,7 @@ function undo() {
   redoStack.push(snapshot());
   const snap = undoStack.pop();
   grid = snap.g; doors = snap.d; secretDoors = snap.sd ?? new Set(); walls = snap.w;
+  windows = snap.wn ?? new Set();
   markers = snap.mk ?? [];
   tokens  = snap.tk ?? [];
   textboxes = snap.tb ?? [];
@@ -503,6 +519,7 @@ function redo() {
   undoStack.push(snapshot());
   const snap = redoStack.pop();
   grid = snap.g; doors = snap.d; secretDoors = snap.sd ?? new Set(); walls = snap.w;
+  windows = snap.wn ?? new Set();
   markers = snap.mk ?? [];
   tokens  = snap.tk ?? [];
   textboxes = snap.tb ?? [];
@@ -653,6 +670,55 @@ function renderSecretDoors(s) {
   }
 }
 
+// Window: a glazed pane set into the wall line (the wall itself is drawn
+// through the edge by collectWallEdges, so corners still join)
+function renderWindowEdge(type, x, y, s, { glass = '#a9cbd4', ink = wallColor(), alpha = 1 } = {}) {
+  const len   = Math.max(6, s * 0.62);
+  const thick = Math.max(4, wallWidth(s) * 1.25);
+  let mx, my;
+  if (type === 'h') { mx = view.ox + x * s + s / 2; my = view.oy + y * s; }
+  else              { mx = view.ox + x * s;         my = view.oy + y * s + s / 2; }
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(mx, my);
+  if (type === 'v') ctx.rotate(Math.PI / 2);
+  // glass pane
+  ctx.fillStyle = glass;
+  ctx.fillRect(-len / 2, -thick / 2, len, thick);
+  // light glint
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.fillRect(-len / 2, -thick / 2, len, thick * 0.3);
+  // frame, centre line and mullions
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(1, s * 0.03);
+  ctx.strokeRect(-len / 2, -thick / 2, len, thick);
+  ctx.beginPath();
+  ctx.moveTo(-len / 2, 0); ctx.lineTo(len / 2, 0);
+  ctx.moveTo(0, -thick / 2); ctx.lineTo(0, thick / 2);
+  ctx.stroke();
+  // sill ticks at each end
+  ctx.lineWidth = Math.max(1.5, s * 0.05);
+  ctx.beginPath();
+  ctx.moveTo(-len / 2, -thick * 0.85); ctx.lineTo(-len / 2, thick * 0.85);
+  ctx.moveTo( len / 2, -thick * 0.85); ctx.lineTo( len / 2, thick * 0.85);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function renderWindows(s) {
+  for (const wk of windows) {
+    const [type, coords] = wk.split(':');
+    const [x, y] = coords.split(',').map(Number);
+    renderWindowEdge(type, x, y, s);
+  }
+  if (doorHover && activeTool === 'window') {
+    const wk = dKey(doorHover.type, doorHover.x, doorHover.y);
+    const exists = windows.has(wk);
+    renderWindowEdge(doorHover.type, doorHover.x, doorHover.y, s,
+      exists ? { glass: 'rgba(220,80,60,0.8)', ink: 'rgba(160,50,30,0.8)', alpha: 0.8 } : { alpha: 0.5 });
+  }
+}
+
 // ── Edge wall system ───────────────────────────────────────────────────────────
 // One wall look for everything: edges drawn with the Wall tool AND the outline
 // of every room (wherever a floor square meets empty space / Wall tiles) are
@@ -689,6 +755,7 @@ function collectWallEdges() {
       if (!grid.has(key(x + 1, y))) edges.add(`v:${x + 1},${y}`);
     }
   }
+  for (const w of windows) edges.add(w); // a window sits in a wall
   for (const d of doors) edges.delete(d);
   for (const d of secretDoors) edges.delete(d);
   return edges;
@@ -1462,16 +1529,131 @@ function railTrack(c, H, s) {
 }
 
 // Palette groups (any prop not listed lands in "Other")
+// ── Steampunk / dieselpunk / arcanepunk helpers ──
+// Lit cylinder across a span (light from the top-left)
+function cylGrad(c, x0, y0, x1, y1, col) {
+  const g = c.createLinearGradient(x0, y0, x1, y1);
+  g.addColorStop(0, shade(col, 0.55)); g.addColorStop(0.3, shade(col, 1.35)); g.addColorStop(0.55, col); g.addColorStop(1, shade(col, 0.45));
+  return g;
+}
+// Lit dome / sphere
+function domeGrad(c, x, y, r, col) {
+  const g = c.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.05, x, y, r);
+  g.addColorStop(0, shade(col, 1.5)); g.addColorStop(0.5, col); g.addColorStop(1, shade(col, 0.5));
+  return g;
+}
+function rivets(c, pts, r) {
+  for (const [x, y] of pts) {
+    c.fillStyle = 'rgba(25,15,5,0.75)'; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,240,200,0.45)'; c.beginPath(); c.arc(x - r * 0.3, y - r * 0.3, r * 0.45, 0, Math.PI * 2); c.fill();
+  }
+}
+function rivetRing(c, x, y, R, n, r) {
+  const pts = []; for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; pts.push([x + Math.cos(a) * R, y + Math.sin(a) * R]); }
+  rivets(c, pts, r);
+}
+// Soft additive-looking glow
+function glow(c, x, y, r, rgb, a = 0.6) {
+  const g = c.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(${rgb},${a})`); g.addColorStop(1, `rgba(${rgb},0)`);
+  c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+}
+function gearShape(c, x, y, R, teeth, col, s) {
+  c.beginPath();
+  for (let k = 0; k <= teeth * 4; k++) {
+    const a = k / (teeth * 4) * Math.PI * 2, r = (k % 4 === 1 || k % 4 === 2) ? R : R * 0.8;
+    k ? c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r) : c.moveTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+  }
+  c.closePath();
+  if (s) propShadow(c, s);
+  c.fillStyle = domeGrad(c, x, y, R, col); c.fill(); noShadow(c);
+  c.strokeStyle = INK; c.lineWidth = Math.max(0.6, R * 0.06); c.stroke();
+  c.beginPath(); c.arc(x, y, R * 0.6, 0, Math.PI * 2); c.strokeStyle = 'rgba(40,25,5,0.45)'; c.lineWidth = Math.max(0.5, R * 0.04); c.stroke();
+  if (R > 8) {
+    c.fillStyle = 'rgba(20,12,4,0.7)';
+    for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4; c.beginPath(); c.arc(x + Math.cos(a) * R * 0.4, y + Math.sin(a) * R * 0.4, R * 0.12, 0, Math.PI * 2); c.fill(); }
+  }
+  c.beginPath(); c.arc(x, y, R * 0.18, 0, Math.PI * 2); c.fillStyle = shade(col, 0.6); c.fill(); c.strokeStyle = INK; c.lineWidth = Math.max(0.5, R * 0.04); c.stroke();
+  c.beginPath(); c.arc(x, y, R * 0.07, 0, Math.PI * 2); c.fillStyle = '#120c06'; c.fill();
+}
+function valveWheel(c, x, y, r, col, s) {
+  c.strokeStyle = INK; c.lineWidth = Math.max(1, r * 0.4);
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = col; c.lineWidth = Math.max(0.8, r * 0.26); c.stroke();
+  c.lineWidth = Math.max(0.6, r * 0.16); c.beginPath();
+  for (let i = 0; i < 4; i++) { const a = i * Math.PI / 4; c.moveTo(x - Math.cos(a) * r, y - Math.sin(a) * r); c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  c.stroke();
+  c.beginPath(); c.arc(x, y, r * 0.25, 0, Math.PI * 2); c.fillStyle = '#4a4440'; c.fill();
+}
+function gauge(c, x, y, r, needle, s) {
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fillStyle = '#efe6cc'; c.fill();
+  c.strokeStyle = '#b8903a'; c.lineWidth = Math.max(0.8, r * 0.22); c.stroke();
+  c.strokeStyle = INK; c.lineWidth = Math.max(0.5, r * 0.08); c.beginPath(); c.arc(x, y, r * 1.1, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = 'rgba(40,30,20,0.7)'; c.lineWidth = Math.max(0.4, r * 0.06); c.beginPath();
+  for (let i = 0; i <= 6; i++) { const a = Math.PI * 0.75 + i / 6 * Math.PI * 1.5; c.moveTo(x + Math.cos(a) * r * 0.62, y + Math.sin(a) * r * 0.62); c.lineTo(x + Math.cos(a) * r * 0.82, y + Math.sin(a) * r * 0.82); }
+  c.stroke();
+  const a = -Math.PI / 2 + needle; c.strokeStyle = '#b02020'; c.lineWidth = Math.max(0.6, r * 0.1);
+  c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * r * 0.75, y + Math.sin(a) * r * 0.75); c.stroke();
+}
+function smoke(c, x, y, r, n, col = 'rgba(200,200,205,0.4)') {
+  c.fillStyle = col;
+  for (let i = 0; i < n; i++) { c.beginPath(); c.arc(x + i * r * 0.55, y - i * r * 0.5, r * (0.6 + i * 0.25), 0, Math.PI * 2); c.fill(); }
+}
+function hazardBand(c, x, y, w, h, s) {
+  c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
+  c.fillStyle = '#d8a818'; c.fillRect(x, y, w, h);
+  c.fillStyle = '#1a1a18'; const p = Math.max(4, h * 2);
+  for (let k = -1; k < w / p + 1; k++) { const x0 = x + k * p; c.beginPath(); c.moveTo(x0, y + h); c.lineTo(x0 + p / 2, y + h); c.lineTo(x0 + p / 2 + h, y); c.lineTo(x0 + h, y); c.closePath(); c.fill(); }
+  c.restore(); c.strokeStyle = INK; c.lineWidth = Math.max(0.5, s * 0.02); c.strokeRect(x, y, w, h);
+}
+// Jagged lightning from (x0,y0) to (x1,y1)
+function bolt(c, x0, y0, x1, y1, s, seed) {
+  const pts = [[x0, y0]], n = 6, dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 1;
+  for (let i = 1; i < n; i++) { const t = i / n, j = (pn(i, seed) - 0.5) * len * 0.3; pts.push([x0 + dx * t - dy / len * j, y0 + dy * t + dx / len * j]); }
+  pts.push([x1, y1]);
+  const path = () => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); };
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  path(); c.strokeStyle = 'rgba(120,220,255,0.35)'; c.lineWidth = Math.max(1.5, s * 0.08); c.stroke();
+  path(); c.strokeStyle = '#e8faff'; c.lineWidth = Math.max(0.6, s * 0.022); c.stroke();
+  c.lineJoin = 'miter'; c.lineCap = 'butt';
+}
+// Small glyph ticks around a ring
+function runeTicks(c, x, y, R, n, s, col) {
+  c.strokeStyle = col; c.lineWidth = Math.max(0.5, s * 0.018); c.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = i / n * Math.PI * 2, k = Math.floor(pn(i, 77) * 3), r0 = R - s * 0.04, r1 = R + s * 0.04;
+    const ca = Math.cos(a), sa = Math.sin(a), tx = -sa * s * 0.03, ty = ca * s * 0.03;
+    c.moveTo(x + ca * r0, y + sa * r0); c.lineTo(x + ca * r1, y + sa * r1);
+    if (k === 1) { c.moveTo(x + ca * R - tx, y + sa * R - ty); c.lineTo(x + ca * R + tx, y + sa * R + ty); }
+    if (k === 2) { c.moveTo(x + ca * r1, y + sa * r1); c.lineTo(x + ca * R + tx, y + sa * R + ty); }
+  }
+  c.stroke();
+}
+// Faceted hexagonal crystal seen from above
+function crystalShape(c, x, y, r, light, dark) {
+  const pts = []; for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + Math.PI / 6; pts.push([x + Math.cos(a) * r, y + Math.sin(a) * r]); }
+  for (let i = 0; i < 6; i++) {
+    const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % 6];
+    c.beginPath(); c.moveTo(x, y); c.lineTo(ax, ay); c.lineTo(bx, by); c.closePath();
+    c.fillStyle = i < 3 ? (i === 1 ? shade(dark, 0.8) : dark) : (i === 4 ? '#ffffff' : light); c.fill();
+  }
+  c.beginPath(); pts.forEach(([px, py], i) => i ? c.lineTo(px, py) : c.moveTo(px, py)); c.closePath();
+  c.strokeStyle = 'rgba(20,10,40,0.7)'; c.lineWidth = Math.max(0.6, r * 0.08); c.stroke();
+}
+
 const PROP_CATS = {
   'Shops & Guilds': ['general_store', 'alchemist', 'blacksmith', 'magic_shop', 'bookshop', 'bank', 'guild_hall', 'stable', 'warehouse'],
   'Transport':      ['ship', 'rowboat', 'airship', 'airship_dock', 'submersible', 'rail', 'rail_curve', 'locomotive', 'rail_wagon', 'minecart', 'station'],
+  'Steampunk':      ['steam_boiler', 'cogwheel', 'steam_pipes', 'automaton', 'orrery'],
+  'Dieselpunk':     ['generator', 'oil_drums', 'searchlight', 'radio_set', 'armored_car', 'sandbags'],
+  'Arcanepunk':     ['mana_reactor', 'arcane_coil', 'crystal_lamp', 'arcane_golem', 'teleport_pad'],
   'Fortifications': ['gate_wood', 'portcullis', 'drawbridge', 'gatehouse', 'guard_tower', 'round_watchtower', 'watchtower_wood', 'sorcerer_tower', 'arcane_spire',
                      'ballista', 'catapult', 'barricade', 'banner', 'archery_target', 'training_dummy'],
   'Stairs & Cliffs': ['stairs', 'stairs_wide', 'stairs_wood', 'stairs_cave', 'spiral_stairs', 'cliff', 'cliff_outer', 'cliff_inner', 'cliff_end_r', 'cliff_end_l'],
   'Buildings':     ['cottage', 'house', 'townhouse', 'longhouse', 'inn', 'manor', 'house_l', 'temple', 'tower', 'hut', 'tent'],
   'Town':          ['market_stall', 'fountain', 'cart', 'lamp_post', 'signpost', 'bench', 'hay_bale', 'woodpile', 'garden', 'fence', 'bridge'],
-  'Furniture':     ['chair', 'table', 'bed', 'bookshelf', 'chest', 'crate', 'barrel', 'throne', 'rug', 'weapon_rack', 'anvil'],
-  'Dungeon':       ['coffin', 'sarcophagus', 'bones', 'cage', 'trapdoor', 'ladder', 'statue', 'column', 'web'],
+  'Furniture':     ['chair', 'table', 'bed', 'bedroll', 'bookshelf', 'chest', 'crate', 'barrel', 'clay_pot','throne', 'rug', 'weapon_rack', 'anvil'],
+  'Dungeon':       ['coffin', 'sarcophagus', 'bones', 'cage', 'trapdoor', 'ladder', 'statue', 'column', 'web', 'sewer_pipe', 'sewer_grate', 'treasure_pile', 'junk_pile'],
   'Cave & Nature': ['stalagmite', 'stalactite', 'crystals', 'mushrooms', 'boulder', 'rubble', 'tree', 'palm_tree', 'well', 'campfire'],
   'Magic & Light': ['magic_circle', 'altar', 'cauldron', 'brazier', 'candelabra', 'torch'],
 };
@@ -1536,6 +1718,65 @@ const PROPS = {
     rr(c, -W * 0.36, -H * 0.4, W * 0.72, H * 0.16, W * 0.08); c.fillStyle = '#e8e0d0'; c.fill();
     rr(c, -W * 0.4, -H * 0.18, W * 0.8, H * 0.6, W * 0.06); c.fillStyle = '#7a2a30'; c.fill();
     c.strokeStyle = 'rgba(0,0,0,0.25)'; c.beginPath(); c.moveTo(-W * 0.4, -H * 0.08); c.lineTo(W * 0.4, -H * 0.08); c.stroke();
+  } },
+  bedroll: { label: 'Bed Roll', w: 1, h: 2, draw(c, W, H) {
+    // Padded mat, slightly rumpled
+    c.beginPath();
+    c.moveTo(-W * 0.32, -H * 0.3);
+    c.quadraticCurveTo(0, -H * 0.33, W * 0.32, -H * 0.3);
+    c.quadraticCurveTo(W * 0.36, H * 0.1, W * 0.31, H * 0.45);
+    c.quadraticCurveTo(0, H * 0.47, -W * 0.31, H * 0.45);
+    c.quadraticCurveTo(-W * 0.35, H * 0.1, -W * 0.32, -H * 0.3);
+    c.closePath();
+    c.fillStyle = '#6b7a4a'; c.fill(); c.strokeStyle = INK; c.lineWidth = W * 0.04; c.stroke();
+    // Quilting stitches
+    c.save(); c.clip();
+    c.strokeStyle = 'rgba(30,35,15,0.4)'; c.lineWidth = W * 0.025; c.setLineDash([W * 0.06, W * 0.05]);
+    c.beginPath();
+    for (let i = 0; i < 4; i++) { const y = -H * 0.12 + i * H * 0.14; c.moveTo(-W * 0.32, y); c.lineTo(W * 0.32, y); }
+    c.moveTo(0, -H * 0.3); c.lineTo(0, H * 0.46);
+    c.stroke(); c.setLineDash([]);
+    // Turned-back blanket corner
+    c.beginPath();
+    c.moveTo(W * 0.34, -H * 0.06); c.lineTo(W * 0.05, -H * 0.06); c.lineTo(W * 0.34, H * 0.12); c.closePath();
+    c.fillStyle = '#c9b27a'; c.fill(); c.strokeStyle = 'rgba(30,25,10,0.6)'; c.lineWidth = W * 0.025; c.stroke();
+    c.restore();
+    // Rolled pillow / blanket roll at the head
+    rr(c, -W * 0.38, -H * 0.46, W * 0.76, H * 0.16, H * 0.08);
+    c.fillStyle = '#8a6a44'; c.fill(); c.strokeStyle = INK; c.lineWidth = W * 0.04; c.stroke();
+    c.strokeStyle = 'rgba(40,25,10,0.45)'; c.lineWidth = W * 0.025;
+    c.beginPath();
+    c.moveTo(-W * 0.26, -H * 0.45); c.quadraticCurveTo(-W * 0.2, -H * 0.38, -W * 0.26, -H * 0.31);
+    c.moveTo(W * 0.26, -H * 0.45); c.quadraticCurveTo(W * 0.2, -H * 0.38, W * 0.26, -H * 0.31);
+    c.stroke();
+    // Leather ties
+    c.strokeStyle = '#3a2614'; c.lineWidth = W * 0.045;
+    c.beginPath(); c.moveTo(-W * 0.14, -H * 0.46); c.lineTo(-W * 0.14, -H * 0.3); c.moveTo(W * 0.14, -H * 0.46); c.lineTo(W * 0.14, -H * 0.3); c.stroke();
+  } },
+  clay_pot: { label: 'Clay Pot', w: 1, h: 1, draw(c, W) {
+    const r = W * 0.36;
+    // Body (seen from above, bulging past the rim)
+    const g = c.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
+    g.addColorStop(0, '#d98a56'); g.addColorStop(1, '#8e4a26');
+    c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2);
+    c.fillStyle = g; c.fill(); c.strokeStyle = INK; c.lineWidth = W * 0.04; c.stroke();
+    // Painted band
+    c.strokeStyle = 'rgba(60,25,10,0.55)'; c.lineWidth = W * 0.025;
+    c.beginPath(); c.arc(0, 0, r * 0.8, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = 'rgba(60,25,10,0.55)';
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * Math.PI * 2;
+      c.beginPath(); c.arc(Math.cos(a) * r * 0.8, Math.sin(a) * r * 0.8, W * 0.022, 0, Math.PI * 2); c.fill();
+    }
+    // Rim and dark opening
+    c.beginPath(); c.arc(0, 0, r * 0.5, 0, Math.PI * 2);
+    c.fillStyle = '#b8683a'; c.fill(); c.strokeStyle = INK; c.lineWidth = W * 0.035; c.stroke();
+    const g2 = c.createRadialGradient(r * 0.08, r * 0.08, 0, 0, 0, r * 0.36);
+    g2.addColorStop(0, '#120a05'); g2.addColorStop(1, '#3a1e0e');
+    c.beginPath(); c.arc(0, 0, r * 0.36, 0, Math.PI * 2); c.fillStyle = g2; c.fill();
+    // Glint
+    c.strokeStyle = 'rgba(255,230,200,0.45)'; c.lineWidth = W * 0.03; c.lineCap = 'round';
+    c.beginPath(); c.arc(0, 0, r * 0.9, Math.PI * 1.08, Math.PI * 1.38); c.stroke(); c.lineCap = 'butt';
   } },
   bookshelf: { label: 'Bookshelf', w: 2, h: 1, draw(c, W, H) {
     c.fillStyle = '#4a3220'; c.fillRect(-W * 0.48, -H * 0.3, W * 0.96, H * 0.6);
@@ -1981,6 +2222,545 @@ const PROPS = {
       c.beginPath(); c.arc(x, y, H * 0.11, 0, Math.PI * 2); c.fillStyle = '#3e6a2e'; c.fill();
       c.beginPath(); c.arc(x, y, H * 0.05, 0, Math.PI * 2); c.fillStyle = cols[i % cols.length]; c.fill();
     }
+  } },
+  sewer_pipe: { label: 'Sewer Pipe', w: 1, h: 2, tile: true, draw(c, W, H, s) {
+    // An iron pipe running from the top edge, ending in a mouth that dribbles
+    // sludge into a puddle. Stretch it to make the pipe longer.
+    const pw = Math.min(W * 0.62, s * 0.52), y0 = -H / 2, y1 = H / 2 - s * 0.5;
+    // Sludge puddle below the mouth
+    const py = y1 + s * 0.24;
+    c.beginPath();
+    for (let k = 0; k <= 16; k++) {
+      const a = k / 16 * Math.PI * 2, r = 1 + 0.16 * Math.sin(a * 3 + 1) + 0.08 * Math.sin(a * 5);
+      const x = Math.cos(a) * s * 0.4 * r, y = py + Math.sin(a) * s * 0.2 * r;
+      k ? c.lineTo(x, y) : c.moveTo(x, y);
+    }
+    c.closePath();
+    c.fillStyle = '#4e7a1c'; c.fill(); c.strokeStyle = 'rgba(20,35,5,0.8)'; c.lineWidth = Math.max(0.6, s * 0.025); c.stroke();
+    c.fillStyle = 'rgba(200,255,120,0.35)';
+    c.beginPath(); c.ellipse(-s * 0.12, py - s * 0.04, s * 0.12, s * 0.04, -0.2, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#9ee044';
+    for (const [bx, by, br] of [[s * 0.18, py + s * 0.05, 0.035], [-s * 0.22, py + s * 0.07, 0.025], [s * 0.05, py + s * 0.1, 0.02]]) {
+      c.beginPath(); c.arc(bx, by, s * br, 0, Math.PI * 2); c.fill();
+    }
+    // Pipe body: a lit cylinder
+    propShadow(c, s);
+    const g = c.createLinearGradient(-pw / 2, 0, pw / 2, 0);
+    g.addColorStop(0, '#2e322e'); g.addColorStop(0.3, '#8a9088'); g.addColorStop(0.45, '#6a706a'); g.addColorStop(1, '#262a26');
+    c.fillStyle = g; c.fillRect(-pw / 2, y0, pw, y1 - y0);
+    noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = Math.max(0.8, s * 0.035);
+    c.beginPath(); c.moveTo(-pw / 2, y0); c.lineTo(-pw / 2, y1); c.moveTo(pw / 2, y0); c.lineTo(pw / 2, y1); c.stroke();
+    // Rust streaks
+    c.strokeStyle = 'rgba(140,70,30,0.45)'; c.lineWidth = Math.max(0.6, s * 0.03); c.lineCap = 'round';
+    c.beginPath();
+    const len = y1 - y0;
+    for (let i = 0; i < Math.max(2, Math.round(len / s * 2)); i++) {
+      const x = (pn(i, 7) - 0.5) * pw * 0.7, ys = y0 + pn(i, 8) * len * 0.9;
+      c.moveTo(x, ys); c.lineTo(x + s * 0.02, Math.min(y1, ys + s * (0.15 + 0.2 * pn(i, 9))));
+    }
+    c.stroke(); c.lineCap = 'butt';
+    // Riveted flanges every square, and a heavy collar at the mouth
+    const flange = (y, wide, th) => {
+      const fw = pw * wide;
+      const fg = c.createLinearGradient(-fw / 2, 0, fw / 2, 0);
+      fg.addColorStop(0, '#3a3e3a'); fg.addColorStop(0.3, '#a0a69e'); fg.addColorStop(1, '#2e322e');
+      c.fillStyle = fg; c.fillRect(-fw / 2, y - th / 2, fw, th);
+      c.strokeStyle = INK; c.lineWidth = Math.max(0.6, s * 0.025); c.strokeRect(-fw / 2, y - th / 2, fw, th);
+      c.fillStyle = '#1a1c1a';
+      for (const rx of [-0.36, 0, 0.36]) { c.beginPath(); c.arc(rx * fw, y, Math.max(0.6, s * 0.018), 0, Math.PI * 2); c.fill(); }
+    };
+    for (let y = y0 + s; y < y1 - s * 0.4; y += s) flange(y, 1.16, s * 0.09);
+    flange(y1 - s * 0.06, 1.26, s * 0.14);
+    // Dark mouth, seen slightly from above
+    c.fillStyle = '#0c0d0b';
+    c.beginPath(); c.ellipse(0, y1 + s * 0.01, pw * 0.42, s * 0.07, 0, 0, Math.PI); c.fill();
+    // Sludge pouring from the mouth
+    c.fillStyle = '#5e8e22';
+    c.beginPath();
+    c.moveTo(-pw * 0.18, y1 + s * 0.02); c.quadraticCurveTo(-pw * 0.1, y1 + s * 0.12, -pw * 0.2, py);
+    c.lineTo(pw * 0.14, py); c.quadraticCurveTo(pw * 0.06, y1 + s * 0.12, pw * 0.12, y1 + s * 0.02);
+    c.closePath(); c.fill();
+    c.strokeStyle = 'rgba(210,255,140,0.6)'; c.lineWidth = Math.max(0.5, s * 0.02);
+    c.beginPath(); c.moveTo(-pw * 0.08, y1 + s * 0.04); c.quadraticCurveTo(-pw * 0.03, y1 + s * 0.12, -pw * 0.1, py - s * 0.02); c.stroke();
+  } },
+  treasure_pile: { label: 'Treasure Pile', w: 1, h: 1, draw(c, W) {
+    const s = W;
+    // Mound of coins
+    propShadow(c, s);
+    c.beginPath();
+    for (let k = 0; k <= 20; k++) {
+      const a = k / 20 * Math.PI * 2, r = s * 0.4 * (1 + 0.08 * Math.sin(a * 4 + 1) + 0.05 * Math.sin(a * 7));
+      const x = Math.cos(a) * r, y = Math.sin(a) * r * 0.88;
+      k ? c.lineTo(x, y) : c.moveTo(x, y);
+    }
+    c.closePath();
+    const g = c.createRadialGradient(-s * 0.08, -s * 0.1, s * 0.02, 0, 0, s * 0.42);
+    g.addColorStop(0, '#fff2a0'); g.addColorStop(0.45, '#e0b030'); g.addColorStop(1, '#8a5a10');
+    c.fillStyle = g; c.fill(); noShadow(c);
+    c.strokeStyle = '#4a2e08'; c.lineWidth = s * 0.03; c.stroke();
+    // Individual coins
+    for (let i = 0; i < 38; i++) {
+      const a = pn(i, 3) * Math.PI * 2, d = Math.sqrt(pn(i, 4)) * s * 0.37;
+      const x = Math.cos(a) * d, y = Math.sin(a) * d * 0.88, r = s * (0.035 + 0.02 * pn(i, 5));
+      c.beginPath(); c.ellipse(x, y, r, r * (0.6 + 0.4 * pn(i, 6)), pn(i, 7) * Math.PI, 0, Math.PI * 2);
+      c.fillStyle = shade('#e8b838', 0.8 + 0.45 * (1 - d / (s * 0.37))); c.fill();
+      c.strokeStyle = 'rgba(90,55,5,0.7)'; c.lineWidth = s * 0.01; c.stroke();
+    }
+    // Gems
+    const gems = [['#d02a3a', -0.16, -0.08], ['#2a8ad0', 0.14, 0.12], ['#2ab060', 0.2, -0.16], ['#9a3ad0', -0.1, 0.2]];
+    for (const [col, gx, gy] of gems) {
+      const x = gx * s, y = gy * s, r = s * 0.05;
+      c.beginPath(); c.moveTo(x, y - r); c.lineTo(x + r, y); c.lineTo(x, y + r); c.lineTo(x - r, y); c.closePath();
+      c.fillStyle = col; c.fill(); c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = s * 0.012; c.stroke();
+      c.fillStyle = 'rgba(255,255,255,0.7)'; c.beginPath(); c.moveTo(x - r * 0.5, y - r * 0.1); c.lineTo(x, y - r * 0.6); c.lineTo(x, y - r * 0.1); c.fill();
+    }
+    // Goblet lying on top
+    c.save(); c.translate(s * 0.02, -s * 0.2); c.rotate(-0.5);
+    c.fillStyle = '#c89a28'; c.strokeStyle = '#4a2e08'; c.lineWidth = s * 0.015;
+    c.beginPath(); c.moveTo(-s * 0.1, -s * 0.05); c.lineTo(s * 0.02, -s * 0.07); c.lineTo(s * 0.02, s * 0.07); c.lineTo(-s * 0.1, s * 0.05); c.closePath(); c.fill(); c.stroke();
+    c.fillRect(s * 0.02, -s * 0.012, s * 0.08, s * 0.024);
+    c.beginPath(); c.ellipse(s * 0.11, 0, s * 0.015, s * 0.05, 0, 0, Math.PI * 2); c.fill(); c.stroke();
+    c.restore();
+    // Sparkles
+    c.fillStyle = 'rgba(255,255,240,0.95)';
+    for (const [x, y, r] of [[-0.2, -0.18, 0.05], [0.24, 0.02, 0.04], [-0.02, 0.16, 0.035]]) fourStar(c, x * s, y * s, r * s);
+  } },
+  junk_pile: { label: 'Junk Pile', w: 1, h: 1, draw(c, W) {
+    const s = W;
+    c.scale(1.12, 1.12);
+    // Dirt and rags underneath
+    c.beginPath();
+    for (let k = 0; k <= 18; k++) {
+      const a = k / 18 * Math.PI * 2, r = s * 0.42 * (1 + 0.1 * Math.sin(a * 5 + 2));
+      k ? c.lineTo(Math.cos(a) * r, Math.sin(a) * r * 0.9) : c.moveTo(Math.cos(a) * r, Math.sin(a) * r * 0.9);
+    }
+    c.closePath(); c.fillStyle = 'rgba(92,76,54,0.85)'; c.fill(); c.strokeStyle = 'rgba(20,15,8,0.6)'; c.lineWidth = s * 0.015; c.stroke();
+    const piece = (x, y, rot, fn) => { c.save(); c.translate(x * s, y * s); c.rotate(rot); fn(); c.restore(); };
+    const ink = w => { c.strokeStyle = INK; c.lineWidth = s * w; c.stroke(); };
+    propShadow(c, s);
+    // Rag
+    piece(-0.12, 0.14, 0.3, () => { c.beginPath(); c.moveTo(-s * 0.18, -s * 0.08); c.lineTo(s * 0.14, -s * 0.12); c.lineTo(s * 0.2, s * 0.06); c.lineTo(-s * 0.04, s * 0.12); c.lineTo(-s * 0.2, s * 0.04); c.closePath(); c.fillStyle = '#6a5a7a'; c.fill(); ink(0.015); });
+    // Broken planks
+    piece(0.04, 0.02, -0.4, () => { c.beginPath(); c.moveTo(-s * 0.32, -s * 0.05); c.lineTo(s * 0.24, -s * 0.05); c.lineTo(s * 0.3, 0); c.lineTo(s * 0.22, s * 0.05); c.lineTo(-s * 0.32, s * 0.05); c.closePath(); c.fillStyle = '#7a5630'; c.fill(); ink(0.018); });
+    piece(-0.06, -0.12, 0.9, () => { c.fillStyle = '#8a6438'; c.fillRect(-s * 0.22, -s * 0.04, s * 0.4, s * 0.08); c.strokeStyle = INK; c.lineWidth = s * 0.018; c.strokeRect(-s * 0.22, -s * 0.04, s * 0.4, s * 0.08); });
+    // Cart wheel
+    piece(0.18, -0.16, 0, () => {
+      c.beginPath(); c.arc(0, 0, s * 0.13, 0, Math.PI * 2); c.strokeStyle = '#5a3e22'; c.lineWidth = s * 0.04; c.stroke();
+      c.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; c.moveTo(0, 0); c.lineTo(Math.cos(a) * s * 0.12, Math.sin(a) * s * 0.12); }
+      c.lineWidth = s * 0.02; c.stroke(); c.beginPath(); c.arc(0, 0, s * 0.03, 0, Math.PI * 2); c.fillStyle = '#3a3a3a'; c.fill();
+    });
+    noShadow(c);
+    // Dented bucket
+    piece(-0.22, -0.02, 0, () => { c.beginPath(); c.arc(0, 0, s * 0.085, 0, Math.PI * 2); c.fillStyle = '#6a6e6a'; c.fill(); ink(0.018); c.beginPath(); c.arc(0, 0, s * 0.06, 0, Math.PI * 2); c.fillStyle = '#2a2c2a'; c.fill(); });
+    // Bent sword
+    piece(0.12, 0.18, -0.2, () => {
+      c.strokeStyle = '#a0a49c'; c.lineWidth = s * 0.03; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(-s * 0.2, 0); c.lineTo(0, 0); c.lineTo(s * 0.12, -s * 0.06); c.stroke();
+      c.strokeStyle = '#5a3e22'; c.lineWidth = s * 0.04; c.beginPath(); c.moveTo(-s * 0.3, 0); c.lineTo(-s * 0.22, 0); c.stroke();
+      c.strokeStyle = '#8a7a50'; c.lineWidth = s * 0.025; c.beginPath(); c.moveTo(-s * 0.21, -s * 0.05); c.lineTo(-s * 0.21, s * 0.05); c.stroke(); c.lineCap = 'butt';
+    });
+    // Pot shards and scraps
+    c.fillStyle = '#a0603a'; c.strokeStyle = INK; c.lineWidth = s * 0.01;
+    for (const [x, y, r] of [[0.28, 0.08, 0.04], [-0.3, 0.2, 0.035], [0.02, -0.3, 0.035]]) {
+      c.beginPath(); c.moveTo(x * s - r * s, y * s); c.lineTo(x * s, y * s - r * s * 0.8); c.lineTo(x * s + r * s, y * s + r * s * 0.4); c.closePath(); c.fill(); c.stroke();
+    }
+    c.fillStyle = 'rgba(210,200,170,0.8)';
+    for (const [x, y] of [[-0.02, 0.1], [0.3, -0.04], [-0.26, -0.22]]) { c.beginPath(); c.arc(x * s, y * s, s * 0.018, 0, Math.PI * 2); c.fill(); }
+  } },
+  sewer_grate: { label: 'Sewer Grate', w: 1, h: 1, tile: true, draw(c, W, H, s) {
+    // Iron bars over a channel of running water. Resize for a longer grate.
+    const m = s * 0.06, f = s * 0.11;
+    const ox = -W / 2 + m + f, oy = -H / 2 + m + f, ow = W - 2 * (m + f), oh = H - 2 * (m + f);
+    // Stone surround
+    propShadow(c, s);
+    rr(c, -W / 2 + m, -H / 2 + m, W - 2 * m, H - 2 * m, s * 0.06);
+    c.fillStyle = '#5e5a52'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = Math.max(0.8, s * 0.035); c.stroke();
+    // Water flowing beneath (runs along the long side)
+    const vert = oh >= ow;
+    c.save(); c.beginPath(); c.rect(ox, oy, ow, oh); c.clip();
+    c.fillStyle = '#16343a'; c.fillRect(ox, oy, ow, oh);
+    const len = vert ? oh : ow, wid = vert ? ow : oh;
+    const flow = (a, b) => vert ? [ox + b, oy + a] : [ox + a, oy + b];
+    c.strokeStyle = 'rgba(150,210,215,0.4)'; c.lineWidth = Math.max(0.6, s * 0.025); c.lineCap = 'round';
+    const streaks = Math.max(3, Math.round(len / s * 5));
+    for (let i = 0; i < streaks; i++) {
+      const a = pn(i, 41) * len, b = (0.15 + 0.7 * pn(i, 42)) * wid, l = s * (0.12 + 0.14 * pn(i, 43));
+      c.beginPath(); c.moveTo(...flow(a, b)); c.quadraticCurveTo(...flow(a + l / 2, b + s * 0.03), ...flow(a + l, b)); c.stroke();
+    }
+    c.fillStyle = 'rgba(220,240,240,0.5)';
+    for (let i = 0; i < streaks; i++) { c.beginPath(); c.arc(...flow(pn(i, 44) * len, (0.1 + 0.8 * pn(i, 45)) * wid), s * 0.015, 0, Math.PI * 2); c.fill(); }
+    // Depth shadow under the frame
+    const sh = s * 0.12;
+    c.fillStyle = 'rgba(0,0,0,0.55)';
+    c.fillRect(ox, oy, ow, sh * 0.6); c.fillRect(ox, oy, sh * 0.6, oh);
+    c.fillStyle = 'rgba(0,0,0,0.25)';
+    c.fillRect(ox, oy + oh - sh * 0.3, ow, sh * 0.3); c.fillRect(ox + ow - sh * 0.3, oy, sh * 0.3, oh);
+    c.restore(); c.lineCap = 'butt';
+    // Iron frame
+    c.strokeStyle = '#2a2c2a'; c.lineWidth = f * 0.7;
+    c.strokeRect(ox - f * 0.35, oy - f * 0.35, ow + f * 0.7, oh + f * 0.7);
+    c.strokeStyle = 'rgba(190,195,185,0.35)'; c.lineWidth = Math.max(0.5, s * 0.015);
+    c.strokeRect(ox - f * 0.55, oy - f * 0.55, ow + f * 1.1, oh + f * 1.1);
+    // Bars across the flow, with their shadows on the water
+    const bw = Math.max(1.5, s * 0.055), gap = s * 0.15, nb = Math.max(2, Math.round(len / gap));
+    const bar = (a, thick, cross) => {
+      const [x, y, w, h] = cross
+        ? (vert ? [ox + a - thick / 2, oy, thick, oh] : [ox, oy + a - thick / 2, ow, thick])
+        : (vert ? [ox, oy + a - thick / 2, ow, thick] : [ox + a - thick / 2, oy, thick, oh]);
+      c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(x + thick * 0.4, y + thick * 0.5, w, h);
+      const g = vert !== cross ? c.createLinearGradient(0, y, 0, y + h) : c.createLinearGradient(x, 0, x + w, 0);
+      g.addColorStop(0, '#9a9e96'); g.addColorStop(0.5, '#55584f'); g.addColorStop(1, '#262824');
+      c.fillStyle = g; c.fillRect(x, y, w, h);
+    };
+    for (let i = 1; i < nb; i++) bar(len * i / nb, bw, false);
+    const nc = Math.max(1, Math.round(wid / s * 2) - 1);
+    for (let i = 1; i <= nc; i++) bar(wid * i / (nc + 1), bw * 1.3, true);
+    // Corner bolts
+    c.fillStyle = '#1a1c1a';
+    for (const [bx, by] of [[ox - f * 0.35, oy - f * 0.35], [ox + ow + f * 0.35, oy - f * 0.35], [ox - f * 0.35, oy + oh + f * 0.35], [ox + ow + f * 0.35, oy + oh + f * 0.35]]) {
+      c.beginPath(); c.arc(bx, by, Math.max(0.8, s * 0.03), 0, Math.PI * 2); c.fill();
+    }
+    // Damp stain where water seeps over the rim
+    c.fillStyle = 'rgba(30,60,60,0.25)';
+    c.beginPath(); c.ellipse(vert ? 0 : -W / 2 + m + f * 0.5, vert ? -H / 2 + m + f * 0.5 : 0, s * 0.18, s * 0.06, vert ? 0 : Math.PI / 2, 0, Math.PI * 2); c.fill();
+  } },
+  // ── Steampunk ──
+  cogwheel: { label: 'Cogwheel', w: 1, h: 1, draw(c, W, H, s) {
+    gearShape(c, 0, 0, W * 0.44, 12, '#b08a3a', s);
+  } },
+  steam_boiler: { label: 'Steam Boiler', w: 2, h: 2, draw(c, W, H, s) {
+    const R = W * 0.34, bx = -W * 0.06, by = H * 0.0;
+    // Firebox at the front
+    propShadow(c, s);
+    rr(c, bx - W * 0.22, by + R * 0.7, W * 0.44, H * 0.2, s * 0.05); c.fillStyle = '#2e2a26'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.04; c.stroke();
+    for (let i = 0; i < 4; i++) {
+      c.fillStyle = '#ff9a30'; c.fillRect(bx - W * 0.16 + i * W * 0.09, by + R * 0.78 + H * 0.05, W * 0.05, H * 0.07);
+    }
+    glow(c, bx, by + R * 0.95, s * 0.6, '255,140,40', 0.45);
+    // Tank
+    propShadow(c, s);
+    c.beginPath(); c.arc(bx, by, R, 0, Math.PI * 2); c.fillStyle = domeGrad(c, bx, by, R, '#b0683a'); c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.05; c.stroke();
+    rivetRing(c, bx, by, R * 0.88, 22, s * 0.022);
+    c.beginPath(); c.arc(bx, by, R * 0.6, 0, Math.PI * 2); c.strokeStyle = 'rgba(60,25,10,0.5)'; c.lineWidth = s * 0.03; c.stroke();
+    rivetRing(c, bx, by, R * 0.6, 14, s * 0.018);
+    // Hatch
+    c.beginPath(); c.arc(bx, by, R * 0.26, 0, Math.PI * 2); c.fillStyle = domeGrad(c, bx, by, R * 0.26, '#8a6a3a'); c.fill();
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    valveWheel(c, bx, by, R * 0.18, '#8a2a20', s);
+    // Pipe to the stack
+    const cx = W * 0.33, cy = -H * 0.33;
+    c.strokeStyle = '#3a2416'; c.lineWidth = s * 0.2; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(bx + R * 0.55, by - R * 0.55); c.lineTo(cx, cy); c.stroke();
+    c.strokeStyle = '#c88a4a'; c.lineWidth = s * 0.13; c.stroke(); c.lineCap = 'butt';
+    // Smokestack
+    c.beginPath(); c.arc(cx, cy, W * 0.11, 0, Math.PI * 2); c.fillStyle = domeGrad(c, cx, cy, W * 0.11, '#4a4440'); c.fill();
+    c.strokeStyle = INK; c.lineWidth = s * 0.04; c.stroke();
+    c.beginPath(); c.arc(cx, cy, W * 0.07, 0, Math.PI * 2); c.fillStyle = '#0c0a08'; c.fill();
+    smoke(c, cx + s * 0.05, cy - s * 0.08, s * 0.22, 3);
+    // Pressure gauge
+    gauge(c, W * 0.3, H * 0.2, W * 0.07, 0.8, s);
+    gauge(c, W * 0.38, H * 0.02, W * 0.05, -0.6, s);
+  } },
+  steam_pipes: { label: 'Steam Pipes', w: 2, h: 1, tile: true, draw(c, W, H, s) {
+    const pw = s * 0.16, cols = ['#b87a40', '#a89060'];
+    [-0.16, 0.16].forEach((oy, j) => {
+      const y = oy * s * (H / s);
+      propShadow(c, s);
+      c.fillStyle = cylGrad(c, 0, y - pw / 2, 0, y + pw / 2, cols[j]); c.fillRect(-W / 2, y - pw / 2, W, pw); noShadow(c);
+      c.strokeStyle = INK; c.lineWidth = Math.max(0.6, s * 0.02);
+      c.beginPath(); c.moveTo(-W / 2, y - pw / 2); c.lineTo(W / 2, y - pw / 2); c.moveTo(-W / 2, y + pw / 2); c.lineTo(W / 2, y + pw / 2); c.stroke();
+      const segs = Math.max(1, Math.round(W / s));
+      for (let k = 0; k <= segs; k++) {
+        const x = -W / 2 + W * k / segs + (k === 0 ? s * 0.05 : k === segs ? -s * 0.05 : 0);
+        c.fillStyle = cylGrad(c, 0, y - pw * 0.7, 0, y + pw * 0.7, '#7a6a50'); c.fillRect(x - s * 0.04, y - pw * 0.7, s * 0.08, pw * 1.4);
+        c.strokeRect(x - s * 0.04, y - pw * 0.7, s * 0.08, pw * 1.4);
+      }
+    });
+    const segs = Math.max(1, Math.round(W / s));
+    for (let k = 0; k < segs; k += 2) valveWheel(c, -W / 2 + W * (k + 0.5) / segs, -0.16 * H, s * 0.13, '#9a2a22', s);
+    if (segs > 1) smoke(c, -W / 2 + W * 1.5 / segs, 0.16 * H, s * 0.14, 2, 'rgba(235,240,245,0.55)');
+  } },
+  automaton: { label: 'Clockwork Automaton', w: 1, h: 1, draw(c, W, H, s) {
+    const brass = '#b8903a';
+    propShadow(c, s);
+    // Arms
+    for (const sx of [-1, 1]) {
+      c.beginPath(); c.ellipse(sx * W * 0.33, W * 0.06, W * 0.09, W * 0.14, sx * 0.2, 0, Math.PI * 2);
+      c.fillStyle = domeGrad(c, sx * W * 0.33, W * 0.06, W * 0.12, '#8a6a2a'); c.fill();
+    }
+    // Torso
+    c.beginPath(); c.ellipse(0, 0, W * 0.27, W * 0.2, 0, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, 0, W * 0.27, brass); c.fill();
+    noShadow(c); c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    for (const sx of [-1, 1]) {
+      c.beginPath(); c.ellipse(sx * W * 0.33, W * 0.06, W * 0.09, W * 0.14, sx * 0.2, 0, Math.PI * 2); c.stroke();
+      c.beginPath(); c.arc(sx * W * 0.35, W * 0.18, W * 0.05, 0, Math.PI * 2); c.fillStyle = '#5a5048'; c.fill(); c.stroke();
+    }
+    // Chest gear and wind-up key on the back
+    gearShape(c, 0, -W * 0.02, W * 0.1, 8, '#d8b050');
+    c.strokeStyle = '#6a5a3a'; c.lineWidth = s * 0.035;
+    c.beginPath(); c.moveTo(0, -W * 0.2); c.lineTo(0, -W * 0.34); c.stroke();
+    for (const sx of [-1, 1]) { c.beginPath(); c.ellipse(sx * W * 0.07, -W * 0.38, W * 0.07, W * 0.04, 0, 0, Math.PI * 2); c.fillStyle = '#c8a040'; c.fill(); c.lineWidth = s * 0.02; c.stroke(); }
+    // Head facing down the map, with glowing eyes
+    c.beginPath(); c.arc(0, W * 0.2, W * 0.12, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, W * 0.2, W * 0.12, '#a07a30'); c.fill();
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    for (const sx of [-1, 1]) { glow(c, sx * W * 0.05, W * 0.28, s * 0.07, '120,220,255', 0.8); c.fillStyle = '#d8f4ff'; c.beginPath(); c.arc(sx * W * 0.05, W * 0.28, s * 0.022, 0, Math.PI * 2); c.fill(); }
+  } },
+  orrery: { label: 'Orrery', w: 1, h: 1, draw(c, W, H, s) {
+    propShadow(c, s);
+    c.beginPath(); c.arc(0, 0, W * 0.44, 0, Math.PI * 2); c.fillStyle = '#4a3220'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.035; c.stroke();
+    c.beginPath(); c.arc(0, 0, W * 0.4, 0, Math.PI * 2); c.strokeStyle = '#c8a040'; c.lineWidth = s * 0.02; c.stroke();
+    const rings = [[0.14, 0.4, '#6a8ac8', 0.05], [0.24, 2.3, '#c86a3a', 0.06], [0.34, 4.4, '#8ac86a', 0.045]];
+    for (const [r, a, col, pr] of rings) {
+      c.beginPath(); c.arc(0, 0, W * r, 0, Math.PI * 2); c.strokeStyle = '#b8903a'; c.lineWidth = s * 0.018; c.stroke();
+      const px = Math.cos(a) * W * r, py = Math.sin(a) * W * r;
+      c.strokeStyle = '#d8b050'; c.lineWidth = s * 0.02; c.beginPath(); c.moveTo(0, 0); c.lineTo(px, py); c.stroke();
+      c.beginPath(); c.arc(px, py, W * pr, 0, Math.PI * 2); c.fillStyle = domeGrad(c, px, py, W * pr, col); c.fill();
+      c.strokeStyle = INK; c.lineWidth = s * 0.012; c.stroke();
+    }
+    glow(c, 0, 0, W * 0.16, '255,200,80', 0.7);
+    c.beginPath(); c.arc(0, 0, W * 0.07, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, 0, W * 0.07, '#f0c040'); c.fill();
+  } },
+  // ── Dieselpunk ──
+  generator: { label: 'Diesel Generator', w: 2, h: 1, draw(c, W, H, s) {
+    propShadow(c, s);
+    rr(c, -W * 0.46, -H * 0.38, W * 0.92, H * 0.76, s * 0.06); c.fillStyle = '#5a6040'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.04; c.stroke();
+    // Radiator louvres
+    c.fillStyle = '#2a2e22'; c.fillRect(-W * 0.42, -H * 0.3, W * 0.22, H * 0.6);
+    c.strokeStyle = '#7a8060'; c.lineWidth = s * 0.025; c.beginPath();
+    for (let i = 1; i < 7; i++) { const x = -W * 0.42 + W * 0.22 * i / 7; c.moveTo(x, -H * 0.28); c.lineTo(x, H * 0.28); }
+    c.stroke();
+    // Engine block with cylinder heads
+    c.fillStyle = cylGrad(c, 0, -H * 0.22, 0, H * 0.22, '#6a6e70'); c.fillRect(-W * 0.16, -H * 0.22, W * 0.36, H * 0.44);
+    c.strokeStyle = INK; c.lineWidth = s * 0.025; c.strokeRect(-W * 0.16, -H * 0.22, W * 0.36, H * 0.44);
+    for (let i = 0; i < 4; i++) { const x = -W * 0.13 + i * W * 0.08; rr(c, x, -H * 0.14, W * 0.06, H * 0.28, s * 0.02); c.fillStyle = '#8a8e88'; c.fill(); c.stroke(); }
+    // Control panel
+    c.fillStyle = '#2e3226'; c.fillRect(W * 0.25, -H * 0.3, W * 0.17, H * 0.6); c.strokeRect(W * 0.25, -H * 0.3, W * 0.17, H * 0.6);
+    gauge(c, W * 0.3, -H * 0.12, s * 0.09, 0.5, s); gauge(c, W * 0.37, H * 0.1, s * 0.07, -0.8, s);
+    c.fillStyle = '#c83020'; c.beginPath(); c.arc(W * 0.29, H * 0.16, s * 0.04, 0, Math.PI * 2); c.fill();
+    // Exhaust stack with soot
+    c.beginPath(); c.arc(W * 0.12, -H * 0.3, s * 0.09, 0, Math.PI * 2); c.fillStyle = '#2a2a2a'; c.fill(); c.strokeStyle = INK; c.stroke();
+    c.beginPath(); c.arc(W * 0.12, -H * 0.3, s * 0.05, 0, Math.PI * 2); c.fillStyle = '#080808'; c.fill();
+    smoke(c, W * 0.16, -H * 0.42, s * 0.16, 2, 'rgba(60,60,60,0.45)');
+    hazardBand(c, -W * 0.46, H * 0.3, W * 0.92, H * 0.08, s);
+  } },
+  oil_drums: { label: 'Oil Drums', w: 1, h: 1, draw(c, W, H, s) {
+    c.fillStyle = 'rgba(15,15,20,0.75)'; c.beginPath(); c.ellipse(W * 0.1, H * 0.28, W * 0.3, H * 0.12, 0.2, 0, Math.PI * 2); c.fill();
+    const sheen = c.createLinearGradient(-W * 0.1, H * 0.2, W * 0.35, H * 0.35);
+    sheen.addColorStop(0, 'rgba(120,60,160,0.35)'); sheen.addColorStop(0.5, 'rgba(60,160,140,0.3)'); sheen.addColorStop(1, 'rgba(200,160,60,0.25)');
+    c.fillStyle = sheen; c.fill();
+    for (const [x, y, col] of [[-0.18, -0.16, '#8a2a20'], [0.18, -0.14, '#4a5a30'], [-0.04, 0.17, '#2a4a6a']]) {
+      const r = W * 0.19;
+      propShadow(c, s);
+      c.beginPath(); c.arc(x * W, y * H, r, 0, Math.PI * 2); c.fillStyle = domeGrad(c, x * W, y * H, r, col); c.fill(); noShadow(c);
+      c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+      c.beginPath(); c.arc(x * W, y * H, r * 0.82, 0, Math.PI * 2); c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = s * 0.02; c.stroke();
+      c.beginPath(); c.arc(x * W + r * 0.4, y * H - r * 0.3, r * 0.14, 0, Math.PI * 2); c.fillStyle = '#9a9a90'; c.fill(); c.strokeStyle = INK; c.lineWidth = s * 0.012; c.stroke();
+    }
+  } },
+  searchlight: { label: 'Searchlight', w: 1, h: 1, draw(c, W, H, s) {
+    // Beam
+    c.save();
+    const beam = c.createLinearGradient(0, 0, 0, -H * 0.5);
+    beam.addColorStop(0, 'rgba(255,250,210,0.55)'); beam.addColorStop(1, 'rgba(255,250,210,0.05)');
+    c.fillStyle = beam; c.beginPath(); c.moveTo(-W * 0.1, -H * 0.12); c.lineTo(-W * 0.34, -H * 0.5); c.lineTo(W * 0.34, -H * 0.5); c.lineTo(W * 0.1, -H * 0.12); c.closePath(); c.fill();
+    c.restore();
+    // Base and yoke
+    propShadow(c, s);
+    c.beginPath(); c.arc(0, H * 0.14, W * 0.26, 0, Math.PI * 2); c.fillStyle = '#4a4e44'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    c.strokeStyle = '#2a2c28'; c.lineWidth = s * 0.06; c.beginPath(); c.moveTo(-W * 0.2, H * 0.08); c.lineTo(-W * 0.2, -H * 0.04); c.moveTo(W * 0.2, H * 0.08); c.lineTo(W * 0.2, -H * 0.04); c.stroke();
+    // Lamp drum
+    c.fillStyle = cylGrad(c, -W * 0.17, 0, W * 0.17, 0, '#6a7060'); c.fillRect(-W * 0.17, -H * 0.12, W * 0.34, H * 0.3);
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.strokeRect(-W * 0.17, -H * 0.12, W * 0.34, H * 0.3);
+    c.fillStyle = '#3a3e34'; for (let i = 0; i < 3; i++) c.fillRect(-W * 0.15, H * 0.06 + i * H * 0.035, W * 0.3, H * 0.015);
+    // Lens
+    c.beginPath(); c.ellipse(0, -H * 0.12, W * 0.17, H * 0.05, 0, 0, Math.PI * 2); c.fillStyle = '#fffbe0'; c.fill(); c.strokeStyle = INK; c.lineWidth = s * 0.025; c.stroke();
+    glow(c, 0, -H * 0.14, s * 0.3, '255,250,200', 0.6);
+  } },
+  radio_set: { label: 'Radio Set', w: 1, h: 1, draw(c, W, H, s) {
+    // Wooden desk
+    propShadow(c, s);
+    rr(c, -W * 0.44, -H * 0.36, W * 0.88, H * 0.72, s * 0.04); c.fillStyle = '#6a4a2a'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.035; c.stroke();
+    // Radio cabinet
+    rr(c, -W * 0.34, -H * 0.3, W * 0.5, H * 0.34, s * 0.03); c.fillStyle = '#3a3e30'; c.fill(); c.stroke();
+    c.beginPath(); c.arc(-W * 0.2, -H * 0.13, W * 0.09, 0, Math.PI * 2); c.fillStyle = '#1a1c16'; c.fill();
+    c.strokeStyle = 'rgba(160,160,140,0.6)'; c.lineWidth = s * 0.012; c.beginPath();
+    for (let i = -3; i <= 3; i++) { c.moveTo(-W * 0.28, -H * 0.13 + i * W * 0.025); c.lineTo(-W * 0.12, -H * 0.13 + i * W * 0.025); } c.stroke();
+    c.fillStyle = '#e8d090'; c.fillRect(-W * 0.06, -H * 0.24, W * 0.18, H * 0.07);
+    c.strokeStyle = '#a02020'; c.lineWidth = s * 0.012; c.beginPath(); c.moveTo(W * 0.03, -H * 0.24); c.lineTo(W * 0.03, -H * 0.17); c.stroke();
+    for (const x of [-0.02, 0.08]) { c.beginPath(); c.arc(W * x, -H * 0.06, W * 0.035, 0, Math.PI * 2); c.fillStyle = '#c8c0a8'; c.fill(); c.strokeStyle = INK; c.stroke(); }
+    // Antenna
+    c.strokeStyle = '#9a9a90'; c.lineWidth = s * 0.015; c.beginPath(); c.moveTo(W * 0.14, -H * 0.28); c.lineTo(W * 0.4, -H * 0.42); c.stroke();
+    // Headphones and microphone
+    c.strokeStyle = '#2a2418'; c.lineWidth = s * 0.025; c.beginPath(); c.arc(W * 0.26, H * 0.18, W * 0.1, Math.PI, 0); c.stroke();
+    for (const x of [0.16, 0.36]) { c.beginPath(); c.arc(W * x, H * 0.19, W * 0.045, 0, Math.PI * 2); c.fillStyle = '#4a3a2a'; c.fill(); }
+    c.beginPath(); c.arc(-W * 0.18, H * 0.2, W * 0.07, 0, Math.PI * 2); c.fillStyle = '#7a7a70'; c.fill(); c.strokeStyle = INK; c.lineWidth = s * 0.02; c.stroke();
+    c.beginPath(); c.arc(-W * 0.18, H * 0.2, W * 0.04, 0, Math.PI * 2); c.fillStyle = '#3a3a34'; c.fill();
+    c.fillStyle = '#e8e0c8'; c.save(); c.translate(W * 0.02, H * 0.2); c.rotate(-0.15); c.fillRect(-W * 0.06, -H * 0.07, W * 0.12, H * 0.14); c.restore();
+  } },
+  armored_car: { label: 'Armoured Car', w: 2, h: 3, draw(c, W, H, s) {
+    // Wheels
+    c.fillStyle = '#1a1a18';
+    for (const [x, y] of [[-1, -0.28], [1, -0.28], [-1, 0.3], [1, 0.3]]) rr(c, x * W * 0.4 - W * 0.07, y * H - H * 0.08, W * 0.14, H * 0.16, s * 0.05), c.fill();
+    // Hull: angled front
+    propShadow(c, s);
+    c.beginPath();
+    c.moveTo(-W * 0.22, -H * 0.47); c.lineTo(W * 0.22, -H * 0.47); c.lineTo(W * 0.38, -H * 0.36); c.lineTo(W * 0.38, H * 0.44);
+    c.lineTo(-W * 0.38, H * 0.44); c.lineTo(-W * 0.38, -H * 0.36); c.closePath();
+    c.fillStyle = '#5a6040'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.05; c.stroke();
+    // Bonnet louvres and headlights
+    c.strokeStyle = '#3a3e28'; c.lineWidth = s * 0.03; c.beginPath();
+    for (let i = 0; i < 5; i++) { const y = -H * 0.4 + i * H * 0.035; c.moveTo(-W * 0.16, y); c.lineTo(W * 0.16, y); } c.stroke();
+    for (const x of [-0.27, 0.27]) { c.beginPath(); c.arc(x * W, -H * 0.4, s * 0.08, 0, Math.PI * 2); c.fillStyle = '#e8e4c0'; c.fill(); c.strokeStyle = INK; c.lineWidth = s * 0.025; c.stroke(); }
+    // Vision slits
+    c.fillStyle = '#121410'; c.fillRect(-W * 0.26, -H * 0.2, W * 0.52, H * 0.025);
+    // Plate seams and rivets
+    c.strokeStyle = 'rgba(20,24,10,0.6)'; c.lineWidth = s * 0.025; c.beginPath();
+    c.moveTo(-W * 0.38, -H * 0.15); c.lineTo(W * 0.38, -H * 0.15); c.moveTo(-W * 0.38, H * 0.32); c.lineTo(W * 0.38, H * 0.32); c.stroke();
+    const rv = []; for (let i = 0; i < 7; i++) { const x = -W * 0.34 + i * W * 0.113; rv.push([x, -H * 0.13], [x, H * 0.34]); }
+    rivets(c, rv, s * 0.02);
+    // Turret and gun
+    c.fillStyle = '#2a2c22'; c.fillRect(-s * 0.06, -H * 0.38, s * 0.12, H * 0.38);
+    c.strokeStyle = INK; c.lineWidth = s * 0.02; c.strokeRect(-s * 0.06, -H * 0.38, s * 0.12, H * 0.38);
+    propShadow(c, s);
+    c.beginPath(); c.arc(0, H * 0.06, W * 0.24, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, H * 0.06, W * 0.24, '#62684a'); c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.04; c.stroke();
+    rivetRing(c, 0, H * 0.06, W * 0.2, 14, s * 0.018);
+    c.beginPath(); c.arc(W * 0.06, H * 0.1, W * 0.08, 0, Math.PI * 2); c.fillStyle = '#4a4e36'; c.fill(); c.strokeStyle = INK; c.lineWidth = s * 0.025; c.stroke();
+    // Generic chevron marking
+    c.strokeStyle = '#d8d0b0'; c.lineWidth = s * 0.05; c.beginPath(); c.moveTo(-W * 0.12, H * 0.42 - s * 0.05); c.lineTo(0, H * 0.36 - s * 0.05); c.lineTo(W * 0.12, H * 0.42 - s * 0.05); c.stroke();
+  } },
+  sandbags: { label: 'Sandbags', w: 2, h: 1, tile: true, draw(c, W, H, s) {
+    const bw = s * 0.42, bh = Math.min(H * 0.36, s * 0.3);
+    for (const [row, off] of [[-1, 0], [1, bw / 2]]) {
+      const y = row * bh * 0.52;
+      for (let x = -W / 2 + off - bw / 2; x < W / 2; x += bw * 0.95) {
+        const x0 = Math.max(-W / 2, x), x1 = Math.min(W / 2, x + bw);
+        if (x1 - x0 < bw * 0.3) continue;
+        propShadow(c, s * 0.6);
+        rr(c, x0, y - bh / 2, x1 - x0, bh, bh * 0.45);
+        c.fillStyle = shade('#a8966a', 0.85 + pn(Math.round(x * 10 / s) + row * 7, 5) * 0.3); c.fill(); noShadow(c);
+        c.strokeStyle = INK; c.lineWidth = Math.max(0.6, s * 0.025); c.stroke();
+        c.strokeStyle = 'rgba(60,45,20,0.5)'; c.lineWidth = Math.max(0.5, s * 0.015);
+        c.beginPath(); c.moveTo(x0 + (x1 - x0) * 0.2, y - bh * 0.3); c.lineTo(x0 + (x1 - x0) * 0.2, y + bh * 0.3); c.stroke();
+      }
+    }
+  } },
+  // ── Arcanepunk ──
+  mana_reactor: { label: 'Mana Reactor', w: 2, h: 2, draw(c, W, H, s) {
+    const R = W * 0.44;
+    // Octagonal base plate
+    propShadow(c, s);
+    c.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4 + Math.PI / 8; i ? c.lineTo(Math.cos(a) * R, Math.sin(a) * R) : c.moveTo(Math.cos(a) * R, Math.sin(a) * R); } c.closePath();
+    c.fillStyle = '#2a2836'; c.fill(); noShadow(c);
+    c.strokeStyle = '#b8903a'; c.lineWidth = s * 0.06; c.stroke(); c.strokeStyle = INK; c.lineWidth = s * 0.02; c.stroke();
+    // Conduits to the corners
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2 + Math.PI / 4, x1 = Math.cos(a) * R * 0.92, y1 = Math.sin(a) * R * 0.92;
+      c.strokeStyle = '#4a4658'; c.lineWidth = s * 0.16; c.beginPath(); c.moveTo(0, 0); c.lineTo(x1, y1); c.stroke();
+      c.strokeStyle = 'rgba(120,230,255,0.35)'; c.lineWidth = s * 0.12; c.stroke();
+      c.strokeStyle = '#bff4ff'; c.lineWidth = s * 0.035; c.stroke();
+      c.beginPath(); c.arc(x1, y1, s * 0.1, 0, Math.PI * 2); c.fillStyle = '#b8903a'; c.fill(); c.strokeStyle = INK; c.lineWidth = s * 0.02; c.stroke();
+    }
+    // Rune ring
+    c.beginPath(); c.arc(0, 0, R * 0.62, 0, Math.PI * 2); c.strokeStyle = 'rgba(200,140,255,0.7)'; c.lineWidth = s * 0.025; c.stroke();
+    runeTicks(c, 0, 0, R * 0.62, 16, s, 'rgba(220,170,255,0.85)');
+    // Containment ring and clamps
+    c.beginPath(); c.arc(0, 0, R * 0.42, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, 0, R * 0.42, '#5a5468'); c.fill();
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    for (let i = 0; i < 3; i++) {
+      const a = i * Math.PI * 2 / 3 - Math.PI / 2;
+      c.save(); c.translate(Math.cos(a) * R * 0.36, Math.sin(a) * R * 0.36); c.rotate(a);
+      c.fillStyle = '#b8903a'; c.fillRect(-s * 0.06, -s * 0.08, s * 0.14, s * 0.16); c.strokeStyle = INK; c.lineWidth = s * 0.015; c.strokeRect(-s * 0.06, -s * 0.08, s * 0.14, s * 0.16);
+      c.restore();
+    }
+    // Glowing core crystal
+    glow(c, 0, 0, R * 0.7, '200,110,255', 0.55);
+    crystalShape(c, 0, 0, R * 0.22, '#e8b8ff', '#9a40e0');
+  } },
+  arcane_coil: { label: 'Arcane Coil', w: 1, h: 1, draw(c, W, H, s) {
+    propShadow(c, s);
+    rr(c, -W * 0.36, -H * 0.36, W * 0.72, H * 0.72, s * 0.06); c.fillStyle = '#34303e'; c.fill(); noShadow(c);
+    c.strokeStyle = '#b8903a'; c.lineWidth = s * 0.035; c.stroke();
+    rivets(c, [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, y]) => [x * W * 0.29, y * H * 0.29]), s * 0.025);
+    // Copper coil seen from above
+    for (let i = 0; i < 5; i++) {
+      c.beginPath(); c.arc(0, 0, W * (0.26 - i * 0.035), 0, Math.PI * 2);
+      c.strokeStyle = i % 2 ? '#c87a40' : '#9a5a2a'; c.lineWidth = s * 0.03; c.stroke();
+    }
+    // Sparking orb and arcs
+    const arcs = [[-0.42, -0.2], [0.4, 0.3], [0.1, -0.44]];
+    for (let k = 0; k < arcs.length; k++) bolt(c, 0, 0, arcs[k][0] * W, arcs[k][1] * H, s, k * 13 + 3);
+    glow(c, 0, 0, W * 0.4, '120,220,255', 0.6);
+    c.beginPath(); c.arc(0, 0, W * 0.1, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, 0, W * 0.1, '#9ae8ff'); c.fill();
+  } },
+  crystal_lamp: { label: 'Crystal Lamp', w: 1, h: 1, draw(c, W, H, s) {
+    glow(c, 0, 0, W * 0.55, '150,230,255', 0.35);
+    propShadow(c, s);
+    c.beginPath(); c.arc(0, 0, W * 0.2, 0, Math.PI * 2); c.fillStyle = '#2e2c34'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    // Brass cage arms
+    c.strokeStyle = '#b8903a'; c.lineWidth = s * 0.03;
+    for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4; c.beginPath(); c.moveTo(Math.cos(a) * W * 0.06, Math.sin(a) * W * 0.06); c.lineTo(Math.cos(a) * W * 0.18, Math.sin(a) * W * 0.18); c.stroke(); }
+    crystalShape(c, 0, 0, W * 0.13, '#d8f8ff', '#40a8e0');
+    glow(c, 0, 0, W * 0.2, '220,250,255', 0.6);
+  } },
+  arcane_golem: { label: 'Arcane Golem', w: 1, h: 1, draw(c, W, H, s) {
+    propShadow(c, s);
+    // Fists
+    for (const sx of [-1, 1]) { c.beginPath(); c.arc(sx * W * 0.34, W * 0.12, W * 0.11, 0, Math.PI * 2); c.fillStyle = domeGrad(c, sx * W * 0.34, W * 0.12, W * 0.11, '#5a5a66'); c.fill(); }
+    // Plated shoulders
+    c.beginPath(); c.moveTo(-W * 0.36, -W * 0.08); c.lineTo(-W * 0.2, -W * 0.26); c.lineTo(W * 0.2, -W * 0.26); c.lineTo(W * 0.36, -W * 0.08);
+    c.lineTo(W * 0.24, W * 0.16); c.lineTo(-W * 0.24, W * 0.16); c.closePath();
+    c.fillStyle = domeGrad(c, 0, -W * 0.05, W * 0.36, '#6a6878'); c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.035; c.stroke();
+    for (const sx of [-1, 1]) { c.beginPath(); c.arc(sx * W * 0.34, W * 0.12, W * 0.11, 0, Math.PI * 2); c.stroke(); }
+    c.strokeStyle = '#b8903a'; c.lineWidth = s * 0.025; c.beginPath(); c.moveTo(-W * 0.2, -W * 0.26); c.lineTo(-W * 0.26, W * 0.1); c.moveTo(W * 0.2, -W * 0.26); c.lineTo(W * 0.26, W * 0.1); c.stroke();
+    // Rune core
+    glow(c, 0, -W * 0.06, W * 0.2, '200,110,255', 0.7);
+    c.strokeStyle = '#f0d8ff'; c.lineWidth = s * 0.025; c.beginPath(); c.arc(0, -W * 0.06, W * 0.07, 0, Math.PI * 2); c.stroke();
+    runeTicks(c, 0, -W * 0.06, W * 0.07, 6, s, '#f0d8ff');
+    // Head with a single eye, facing down the map
+    c.beginPath(); c.arc(0, W * 0.2, W * 0.1, 0, Math.PI * 2); c.fillStyle = domeGrad(c, 0, W * 0.2, W * 0.1, '#7a7888'); c.fill();
+    c.strokeStyle = INK; c.lineWidth = s * 0.03; c.stroke();
+    glow(c, 0, W * 0.27, s * 0.1, '120,230,255', 0.9);
+    c.fillStyle = '#e0faff'; c.beginPath(); c.arc(0, W * 0.27, s * 0.025, 0, Math.PI * 2); c.fill();
+  } },
+  teleport_pad: { label: 'Teleport Pad', w: 2, h: 2, draw(c, W, H, s) {
+    const R = W * 0.45;
+    propShadow(c, s);
+    c.beginPath(); c.arc(0, 0, R, 0, Math.PI * 2); c.fillStyle = '#4a4858'; c.fill(); noShadow(c);
+    c.strokeStyle = INK; c.lineWidth = s * 0.04; c.stroke();
+    c.beginPath(); c.arc(0, 0, R * 0.86, 0, Math.PI * 2); c.strokeStyle = '#b8903a'; c.lineWidth = s * 0.05; c.stroke();
+    runeTicks(c, 0, 0, R * 0.93, 24, s, 'rgba(160,220,255,0.8)');
+    // Swirling portal
+    const sw = c.createRadialGradient(0, 0, 0, 0, 0, R * 0.78);
+    sw.addColorStop(0, '#f0e8ff'); sw.addColorStop(0.35, '#a070f0'); sw.addColorStop(0.75, '#3050c0'); sw.addColorStop(1, '#1a1a3a');
+    c.beginPath(); c.arc(0, 0, R * 0.78, 0, Math.PI * 2); c.fillStyle = sw; c.fill();
+    c.strokeStyle = 'rgba(220,235,255,0.55)'; c.lineWidth = s * 0.03; c.lineCap = 'round';
+    for (let k = 0; k < 4; k++) {
+      c.beginPath();
+      for (let t = 0; t <= 1; t += 0.05) { const a = k * Math.PI / 2 + t * 3.4, r = R * 0.7 * (1 - t * 0.85); t ? c.lineTo(Math.cos(a) * r, Math.sin(a) * r) : c.moveTo(Math.cos(a) * r, Math.sin(a) * r); }
+      c.stroke();
+    }
+    c.lineCap = 'butt';
+    // Pylons
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3 - Math.PI / 2, x = Math.cos(a) * R * 0.86, y = Math.sin(a) * R * 0.86;
+      propShadow(c, s * 0.6);
+      c.beginPath(); c.arc(x, y, s * 0.12, 0, Math.PI * 2); c.fillStyle = domeGrad(c, x, y, s * 0.12, '#5a5468'); c.fill(); noShadow(c);
+      c.strokeStyle = INK; c.lineWidth = s * 0.025; c.stroke();
+      glow(c, x, y, s * 0.18, '160,220,255', 0.8);
+    }
+    glow(c, 0, 0, R * 0.5, '230,220,255', 0.4);
   } },
   fence: { label: 'Fence', w: 2, h: 1, tile: true, draw(c, W, H, s) {
     const segs = Math.max(1, Math.round(W / s)), ps = s * 0.12, x0 = -W / 2 + ps / 2, span = W - ps;
@@ -3349,6 +4129,186 @@ function drawTilePattern(c, def, tileKey, sx, sy, s, tx, ty, g) {
       c.stroke();
       break;
     }
+    case 'ooze': {
+      // Green slime / poison: glossy ooze with darker swirls and bubbles, and a
+      // lumpy glistening rim wherever it meets something else.
+      const poison = tileKey === 'poison';
+      const P = poison
+        ? { deep: 'rgba(40,20,60,0.45)', light: 'rgba(190,255,90,0.35)', bub: '#b8f04a', ring: 'rgba(20,40,5,0.7)', rim: '#1e3010', gloss: 'rgba(220,255,150,0.75)' }
+        : { deep: 'rgba(20,50,5,0.4)',   light: 'rgba(200,255,120,0.4)', bub: '#9ee044', ring: 'rgba(25,60,5,0.7)', rim: '#2a5010', gloss: 'rgba(235,255,190,0.8)' };
+      const kin = (dx, dy) => g && g.get(key(tx + dx, ty + dy)) === tileKey;
+      c.save(); c.beginPath(); c.rect(sx, sy, s, s); c.clip();
+      // Swirls of darker and lighter ooze, borrowed from neighbours so they flow across squares
+      for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+        if ((ox || oy) && !kin(ox, oy)) continue;
+        const nx = tx + ox, ny = ty + oy, v = j => tileNoise(nx, ny, 5171 + j);
+        for (let i = 0; i < 2; i++) {
+          const px = sx + (ox + v(i * 7 + 1)) * s, py = sy + (oy + v(i * 7 + 2)) * s;
+          const rx = s * (0.28 + 0.25 * v(i * 7 + 3)), ry = rx * (0.45 + 0.4 * v(i * 7 + 4));
+          c.fillStyle = i ? P.light : P.deep;
+          c.beginPath(); c.ellipse(px, py, rx, ry, v(i * 7 + 5) * Math.PI, 0, Math.PI * 2); c.fill();
+        }
+      }
+      if (poison) {
+        // Faint toxic mist
+        const mx = sx + n(50) * s, my = sy + n(51) * s, mg = c.createRadialGradient(mx, my, 0, mx, my, s * 0.6);
+        mg.addColorStop(0, 'rgba(170,110,210,0.28)'); mg.addColorStop(1, 'rgba(170,110,210,0)');
+        c.fillStyle = mg; c.fillRect(sx, sy, s, s);
+      }
+      // Bubbles
+      const nb = 2 + Math.floor(n(60) * 3);
+      for (let i = 0; i < nb; i++) {
+        const bx = sx + (0.15 + 0.7 * n(i * 3 + 61)) * s, by = sy + (0.15 + 0.7 * n(i * 3 + 62)) * s;
+        const br = s * (0.035 + 0.06 * n(i * 3 + 63));
+        c.fillStyle = P.bub; c.beginPath(); c.arc(bx, by, br, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = P.ring; c.lineWidth = Math.max(0.5, s * 0.015); c.stroke();
+        c.fillStyle = 'rgba(255,255,255,0.75)'; c.beginPath(); c.arc(bx - br * 0.35, by - br * 0.35, br * 0.3, 0, Math.PI * 2); c.fill();
+      }
+      // Popped bubble ring
+      if (n(70) < 0.5) {
+        c.strokeStyle = P.gloss; c.lineWidth = Math.max(0.5, s * 0.015);
+        c.beginPath(); c.ellipse(sx + (0.2 + 0.6 * n(71)) * s, sy + (0.2 + 0.6 * n(72)) * s, s * 0.09, s * 0.05, 0, 0, Math.PI * 2); c.stroke();
+      }
+      // Glossy streak
+      c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(0.6, s * 0.03); c.lineCap = 'round';
+      const gx = sx + (0.2 + 0.5 * n(80)) * s, gy = sy + (0.2 + 0.5 * n(81)) * s;
+      c.beginPath(); c.moveTo(gx, gy); c.quadraticCurveTo(gx + s * 0.1, gy - s * 0.06, gx + s * 0.22, gy - s * 0.02); c.stroke();
+      // Lumpy rim on edges that border something else
+      if (g) {
+        const sides = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+        for (const [dx, dy] of sides) {
+          if (kin(dx, dy)) continue;
+          const horiz = dy !== 0, edge = dy < 0 || dx < 0 ? 0 : s;
+          const lumps = 2, pts = [];
+          for (let k = 0; k <= 24; k++) {
+            const t = k / 24;
+            const wx = horiz ? tx + t : tx + edge / s, wy = horiz ? ty + edge / s : ty + t;
+            const ph = tileNoise(horiz ? tx : Math.round(wx), horiz ? Math.round(wy) : ty, 91) * 6;
+            const depth = s * (0.11 + 0.05 * Math.sin(t * Math.PI * lumps + ph) + 0.025 * Math.sin(t * Math.PI * 3.3 + ph * 2));
+            const inward = edge ? -depth : depth;
+            pts.push(horiz ? [sx + t * s, sy + edge + inward] : [sx + edge + inward, sy + t * s]);
+          }
+          // dark crust band between the ooze and whatever is next to it
+          c.beginPath(); pts.forEach(([x, y], k) => k ? c.lineTo(x, y) : c.moveTo(x, y));
+          if (horiz) { c.lineTo(sx + s, sy + edge); c.lineTo(sx, sy + edge); }
+          else { c.lineTo(sx + edge, sy + s); c.lineTo(sx + edge, sy); }
+          c.closePath(); c.fillStyle = P.rim; c.globalAlpha = 0.85; c.fill(); c.globalAlpha = 1;
+          // glistening meniscus along the lumpy edge
+          c.beginPath(); pts.forEach(([x, y], k) => k ? c.lineTo(x, y) : c.moveTo(x, y));
+          c.strokeStyle = P.gloss; c.lineWidth = Math.max(0.7, s * 0.035); c.stroke();
+          c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = Math.max(0.5, s * 0.02);
+          c.beginPath();
+          if (horiz) { c.moveTo(sx, sy + edge); c.lineTo(sx + s, sy + edge); } else { c.moveTo(sx + edge, sy); c.lineTo(sx + edge, sy + s); }
+          c.stroke();
+        }
+      }
+      c.lineCap = 'butt';
+      c.restore();
+      break;
+    }
+    case 'plates': {
+      // Riveted metal plates: brass (steampunk) or rust-streaked steel (dieselpunk)
+      const rust = tileKey === 'rust_plate', split = ((tx * 3 + ty * 7) & 1) === 0;
+      c.fillStyle = `rgba(255,240,200,${0.03 + 0.08 * n(1)})`; c.fillRect(sx, sy, s, s);
+      const plates = split ? [[sx, sy, s / 2, s], [sx + s / 2, sy, s / 2, s]] : [[sx, sy, s, s / 2], [sx, sy + s / 2, s, s / 2]];
+      plates.forEach(([x, y, w, h], i) => {
+        c.fillStyle = `rgba(0,0,0,${0.12 * n(i + 2)})`; c.fillRect(x, y, w, h);
+        c.strokeStyle = 'rgba(255,235,180,0.22)'; c.lineWidth = Math.max(0.5, s * 0.02);
+        c.beginPath(); c.moveTo(x + 1, y + h - 1); c.lineTo(x + 1, y + 1); c.lineTo(x + w - 1, y + 1); c.stroke();
+        c.strokeStyle = 'rgba(15,8,2,0.6)'; c.lineWidth = Math.max(0.6, s * 0.03); c.strokeRect(x, y, w, h);
+        if (s >= 14) rivets(c, [[x + s * 0.07, y + s * 0.07], [x + w - s * 0.07, y + s * 0.07], [x + s * 0.07, y + h - s * 0.07], [x + w - s * 0.07, y + h - s * 0.07]], Math.max(0.7, s * 0.025));
+      });
+      if (rust) {
+        for (let i = 0; i < 3; i++) {
+          const x = sx + n(i + 10) * s, y = sy + n(i + 13) * s, r = s * (0.08 + 0.12 * n(i + 16));
+          const gr = c.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(150,70,25,0.55)'); gr.addColorStop(1, 'rgba(150,70,25,0)');
+          c.fillStyle = gr; c.fillRect(sx, sy, s, s);
+        }
+        c.strokeStyle = 'rgba(130,60,20,0.35)'; c.lineWidth = Math.max(0.5, s * 0.02);
+        c.beginPath(); const x = sx + (0.2 + 0.6 * n(20)) * s; c.moveTo(x, sy + s * 0.1); c.lineTo(x + s * 0.02, sy + s * (0.4 + 0.4 * n(21))); c.stroke();
+      } else if (n(30) < 0.3) {
+        const x = sx + n(31) * s, y = sy + n(32) * s, gr = c.createRadialGradient(x, y, 0, x, y, s * 0.2);
+        gr.addColorStop(0, 'rgba(70,150,120,0.4)'); gr.addColorStop(1, 'rgba(70,150,120,0)'); c.fillStyle = gr; c.fillRect(sx, sy, s, s);
+      }
+      break;
+    }
+    case 'tread': {
+      // Diamond tread plate
+      const k = 4, st = s / k;
+      c.lineCap = 'round';
+      for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
+        const cx = sx + (i + 0.5) * st, cy = sy + (j + 0.5) * st, d = st * 0.26, flip = (i + j) % 2 ? 1 : -1;
+        c.strokeStyle = 'rgba(20,22,24,0.55)'; c.lineWidth = Math.max(0.8, s * 0.045);
+        c.beginPath(); c.moveTo(cx - d + 0.6, cy - d * flip + 0.6); c.lineTo(cx + d + 0.6, cy + d * flip + 0.6); c.stroke();
+        c.strokeStyle = 'rgba(215,220,225,0.45)'; c.lineWidth = Math.max(0.6, s * 0.03);
+        c.beginPath(); c.moveTo(cx - d, cy - d * flip); c.lineTo(cx + d, cy + d * flip); c.stroke();
+      }
+      c.lineCap = 'butt';
+      c.strokeStyle = 'rgba(10,10,12,0.4)'; c.lineWidth = Math.max(0.5, s * 0.02); c.strokeRect(sx, sy, s, s);
+      if (n(5) < 0.4) { c.fillStyle = 'rgba(20,15,10,0.25)'; c.beginPath(); c.ellipse(sx + n(6) * s, sy + n(7) * s, s * 0.2, s * 0.12, n(8) * 3, 0, Math.PI * 2); c.fill(); }
+      break;
+    }
+    case 'catwalk': {
+      // Open steel grating over a drop, with beams and rails where the walkway ends
+      c.fillStyle = '#08090a'; c.fillRect(sx, sy, s, s);
+      const k = 5, st = s / k;
+      c.strokeStyle = '#5e6266'; c.lineWidth = Math.max(0.8, s * 0.045); c.beginPath();
+      for (let i = 0; i <= k; i++) { c.moveTo(sx + i * st, sy); c.lineTo(sx + i * st, sy + s); }
+      c.stroke();
+      c.strokeStyle = '#4a4e52'; c.lineWidth = Math.max(0.6, s * 0.03); c.beginPath();
+      for (let i = 0; i <= k * 2; i++) { c.moveTo(sx, sy + i * st / 2); c.lineTo(sx + s, sy + i * st / 2); }
+      c.stroke();
+      c.strokeStyle = 'rgba(200,205,210,0.25)'; c.lineWidth = Math.max(0.4, s * 0.012); c.beginPath();
+      for (let i = 0; i <= k; i++) { c.moveTo(sx + i * st - s * 0.012, sy); c.lineTo(sx + i * st - s * 0.012, sy + s); }
+      c.stroke();
+      const walk = (dx, dy) => !g || ['catwalk'].includes(g.get(key(tx + dx, ty + dy)));
+      const b = s * 0.1;
+      for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+        if (g && walk(dx, dy)) continue;
+        const r = dy ? [sx, dy < 0 ? sy : sy + s - b, s, b] : [dx < 0 ? sx : sx + s - b, sy, b, s];
+        c.fillStyle = cylGrad(c, dy ? 0 : r[0], dy ? r[1] : 0, dy ? 0 : r[0] + r[2], dy ? r[1] + r[3] : 0, '#6a6e72'); c.fillRect(...r);
+        c.strokeStyle = 'rgba(10,10,12,0.8)'; c.lineWidth = Math.max(0.5, s * 0.02); c.strokeRect(...r);
+        c.fillStyle = '#2a2c2e';
+        for (const t of [0.15, 0.85]) { const px = dy ? sx + t * s : r[0] + b / 2, py = dy ? r[1] + b / 2 : sy + t * s; c.beginPath(); c.arc(px, py, b * 0.45, 0, Math.PI * 2); c.fill(); }
+      }
+      break;
+    }
+    case 'hazard': {
+      // Yellow/black warning stripes, continuous across squares
+      const p = s / 2;
+      c.save(); c.beginPath(); c.rect(sx, sy, s, s); c.clip();
+      c.fillStyle = '#1c1c1a';
+      for (let k = -3; k <= 3; k++) {
+        const u = sx + k * p;
+        c.beginPath(); c.moveTo(u, sy); c.lineTo(u + p / 2, sy); c.lineTo(u + p / 2 + s, sy + s); c.lineTo(u + s, sy + s); c.closePath(); c.fill();
+      }
+      for (let i = 0; i < 4; i++) { c.fillStyle = `rgba(60,50,30,${0.12 + 0.15 * n(i + 40)})`; c.beginPath(); c.ellipse(sx + n(i + 1) * s, sy + n(i + 5) * s, s * 0.12, s * 0.05, n(i + 9) * 3, 0, Math.PI * 2); c.fill(); }
+      c.strokeStyle = 'rgba(255,250,220,0.25)'; c.lineWidth = Math.max(0.5, s * 0.015); c.beginPath(); c.moveTo(sx + n(20) * s, sy + n(21) * s); c.lineTo(sx + n(22) * s, sy + n(23) * s); c.stroke();
+      c.restore();
+      break;
+    }
+    case 'conduit': {
+      // Dark slate panels with glowing mana channels that link neighbouring conduit squares
+      const cx = sx + s / 2, cy = sy + s / 2, inset = s * 0.06;
+      c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = Math.max(0.6, s * 0.03); c.strokeRect(sx + inset, sy + inset, s - inset * 2, s - inset * 2);
+      c.strokeStyle = 'rgba(200,190,230,0.12)'; c.beginPath(); c.moveTo(sx + inset, sy + s - inset); c.lineTo(sx + inset, sy + inset); c.lineTo(sx + s - inset, sy + inset); c.stroke();
+      c.strokeStyle = 'rgba(184,144,58,0.55)'; c.lineWidth = Math.max(0.5, s * 0.02);
+      for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { c.beginPath(); c.arc(sx + x * s, sy + y * s, s * 0.08, 0, Math.PI * 2); c.stroke(); }
+      const kin = (dx, dy) => g ? g.get(key(tx + dx, ty + dy)) === tileKey : dx !== 0;
+      const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]].filter(([dx, dy]) => kin(dx, dy));
+      const hue = ((tx + ty) & 1) ? '120,220,255' : '190,120,255';
+      const trace = () => { c.beginPath(); for (const [dx, dy] of dirs) { c.moveTo(cx, cy); c.lineTo(cx + dx * s / 2, cy + dy * s / 2); } };
+      c.lineCap = 'round';
+      trace(); c.strokeStyle = 'rgba(120,200,255,0.25)'; c.lineWidth = Math.max(1.5, s * 0.16); c.stroke();
+      trace(); c.strokeStyle = '#c8f2ff'; c.lineWidth = Math.max(0.8, s * 0.04); c.stroke();
+      c.lineCap = 'butt';
+      const ng = c.createRadialGradient(cx, cy, 0, cx, cy, s * 0.3);
+      ng.addColorStop(0, `rgba(${hue},0.6)`); ng.addColorStop(1, `rgba(${hue},0)`); c.fillStyle = ng; c.fillRect(sx, sy, s, s);
+      c.beginPath(); c.arc(cx, cy, s * 0.1, 0, Math.PI * 2); c.fillStyle = '#2a2638'; c.fill();
+      c.strokeStyle = '#b8903a'; c.lineWidth = Math.max(0.6, s * 0.03); c.stroke();
+      c.beginPath(); c.arc(cx, cy, s * 0.05, 0, Math.PI * 2); c.fillStyle = `rgb(${hue})`; c.fill();
+      break;
+    }
     case 'lava': {
       // Glowing seams between dark crust plates, with hot spots
       c.fillStyle = '#e8601a'; c.fillRect(sx, sy, s, s);
@@ -3625,6 +4585,7 @@ function render() {
   renderWalls(s);
   renderDoors(s);
   renderSecretDoors(s);
+  renderWindows(s);
   renderMarkers(s);
   renderTextboxes(s);
   renderTokens(s);
@@ -3704,7 +4665,7 @@ function render() {
     ctx.fillText(dimLabel, lcx, lcy);
   }
 
-  if (mouse.onCanvas && activeTool !== 'door' && activeTool !== 'secret' && activeTool !== 'wall' && activeTool !== 'marker' && activeTool !== 'text' && activeTool !== 'prop' &&!(activeTool === 'token' && !tokenDragState) && !(activeTool === 'rect' && !rectOptions.snapGrid)) {
+  if (mouse.onCanvas && activeTool !== 'door' && activeTool !== 'secret' && activeTool !== 'window' && activeTool !== 'wall' && activeTool !== 'marker' && activeTool !== 'text' && activeTool !== 'prop' &&!(activeTool === 'token' && !tokenDragState) && !(activeTool === 'rect' && !rectOptions.snapGrid)) {
     const { x: sx, y: sy } = toScreen(mouse.tx, mouse.ty);
     ctx.strokeStyle = 'rgba(255,215,0,0.75)';
     ctx.lineWidth = Math.max(1, s * 0.06);
@@ -3850,7 +4811,7 @@ function onMouseDown(e) {
       saveUndo();
       const dk = dKey(edge.type, edge.x, edge.y);
       if (e.button === 2) doors.delete(dk);
-      else if (doors.has(dk)) doors.delete(dk); else doors.add(dk);
+      else if (doors.has(dk)) doors.delete(dk); else { doors.add(dk); windows.delete(dk); }
     }
     scheduleRender(); return;
   }
@@ -3861,7 +4822,19 @@ function onMouseDown(e) {
       saveUndo();
       const dk = dKey(edge.type, edge.x, edge.y);
       if (e.button === 2) secretDoors.delete(dk);
-      else if (secretDoors.has(dk)) secretDoors.delete(dk); else secretDoors.add(dk);
+      else if (secretDoors.has(dk)) secretDoors.delete(dk); else { secretDoors.add(dk); windows.delete(dk); }
+    }
+    scheduleRender(); return;
+  }
+
+  if (activeTool === 'window' && (e.button === 0 || e.button === 2)) {
+    const edge = edgeFromCanvas(cx, cy);
+    if (edge) {
+      saveUndo();
+      const wk = dKey(edge.type, edge.x, edge.y);
+      if (e.button === 2) windows.delete(wk);
+      else if (windows.has(wk)) windows.delete(wk);
+      else { windows.add(wk); doors.delete(wk); secretDoors.delete(wk); }
     }
     scheduleRender(); return;
   }
@@ -3947,7 +4920,7 @@ function onMouseMove(e) {
   mouse.rawX = (cx - view.ox) / _s; mouse.rawY = (cy - view.oy) / _s;
   if (showSection && ty !== sectionSliceY) sectionSliceY = ty;
 
-  if (activeTool === 'door' || activeTool === 'secret') doorHover = edgeFromCanvas(cx, cy);
+  if (activeTool === 'door' || activeTool === 'secret' || activeTool === 'window') doorHover = edgeFromCanvas(cx, cy);
 
   if (activeTool === 'wall') {
     wallHover = edgeFromCanvas(cx, cy);
@@ -4058,7 +5031,7 @@ function onMouseMove(e) {
     }
   }
 
-  if (mouse.down && mouse.btn === 0 && moved && !spaceDown && activeTool !== 'pan' && activeTool !== 'door' && activeTool !== 'secret' && activeTool !== 'wall' && activeTool !== 'marker') {
+  if (mouse.down && mouse.btn === 0 && moved && !spaceDown && activeTool !== 'pan' && activeTool !== 'door' && activeTool !== 'secret' && activeTool !== 'window' && activeTool !== 'wall' && activeTool !== 'marker') {
     if (activeTool === 'paint') applyPaint(tx, ty);
     if (activeTool === 'erase') applyErase(tx, ty);
   }
@@ -4206,7 +5179,7 @@ function onKeyDown(e) {
   }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'z') { e.preventDefault(); undo(); return; }
   if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.shiftKey && e.key === 'z'))) { e.preventDefault(); redo(); return; }
-  const toolKeys = { b: 'paint', e: 'erase', f: 'fill', r: 'rect', p: 'pick', d: 'door', s: 'secret', w: 'wall', m: 'marker', t: 'token', n: 'note', x: 'text', o: 'prop' };
+  const toolKeys = { b: 'paint', e: 'erase', f: 'fill', r: 'rect', p: 'pick', d: 'door', s: 'secret', i: 'window', w: 'wall', m: 'marker', t: 'token', n: 'note', x: 'text', o: 'prop' };
   const t = toolKeys[e.key.toLowerCase()];
   if (t) selectTool(t);
 }
@@ -4253,6 +5226,7 @@ function levelToRecord(lv) {
     tiles:       Array.from(lv.grid, ([k, t]) => { const [x, y] = k.split(',').map(Number); return { x, y, tile: t }; }),
     doors:       Array.from(lv.doors),
     secretDoors: Array.from(lv.secretDoors),
+    windows:     Array.from(lv.windows || []),
     walls:       Array.from(lv.walls),
     markers:     (lv.markers || []).map(m => ({...m})),
     tokens:      (lv.tokens  || []).map(t => ({...t})),
@@ -4270,6 +5244,7 @@ function recordToLevel(rec) {
   }
   for (const dk of (rec.doors       || [])) lv.doors.add(dk);
   for (const dk of (rec.secretDoors || [])) lv.secretDoors.add(dk);
+  for (const wk of (rec.windows     || [])) lv.windows.add(wk);
   for (const wk of (rec.walls       || [])) lv.walls.add(wk);
   for (const mk of (rec.markers     || [])) {
     if (mk && mk.id && mk.type && mk.value !== undefined) lv.markers.push({...mk});
@@ -4407,7 +5382,7 @@ function buildExportPages(mimeType = 'image/png', { allLevels = false, includeTo
   commitTextEdit(); commitLevel();
   const saved = {
     canvas, ctx, ox: view.ox, oy: view.oy, scale: view.scale,
-    grid, doors, secretDoors, walls, markers, tokens, textboxes, props,
+    grid, doors, secretDoors, windows, walls, markers, tokens, textboxes, props,
     selectedPropId, selectedTextboxId, selectedMarkerId, doorHover, wallHover, dropHoverTile, hoverNoteId,
     activeTool, showGhostAbove, showGhostBelow, showSection, onCanvas: mouse.onCanvas, down: mouse.down,
   };
@@ -4422,6 +5397,7 @@ function buildExportPages(mimeType = 'image/png', { allLevels = false, includeTo
       const lv = levels[i], b = levelBounds(lv);
       if (!b) continue;
       grid = lv.grid; doors = lv.doors; secretDoors = lv.secretDoors; walls = lv.walls;
+      windows = lv.windows ?? new Set();
       markers = lv.markers ?? []; textboxes = lv.textboxes ?? []; props = lv.props ?? [];
       tokens = includeTokens ? (lv.tokens ?? []) : [];
       // One square of margin all round so the wall hatching around rooms shows
@@ -4438,7 +5414,7 @@ function buildExportPages(mimeType = 'image/png', { allLevels = false, includeTo
       pages.push({ name: lv.name, dataUrl: off.toDataURL(mimeType, 0.92), width: off.width, height: off.height });
     }
   } finally {
-    ({ canvas, ctx, grid, doors, secretDoors, walls, markers, tokens, textboxes, props,
+    ({ canvas, ctx, grid, doors, secretDoors, windows, walls, markers, tokens, textboxes, props,
        selectedPropId, selectedTextboxId, selectedMarkerId, doorHover, wallHover, dropHoverTile, hoverNoteId,
        activeTool, showGhostAbove, showGhostBelow, showSection } = saved);
     view.ox = saved.ox; view.oy = saved.oy; view.scale = saved.scale;
