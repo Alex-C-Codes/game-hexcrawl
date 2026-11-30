@@ -586,6 +586,12 @@ export default function SessionPage() {
   );
   const overlayBelow = (
     <>
+          {inDungeon && inDungeon.x == null && (
+            <div className="frag-notice place-notice">
+              <div className="frag-notice-title">Where does the party come in?</div>
+              <div className="enc-text">Click a square to place the party. (Put an Entrance marker tile in this dungeon and they’ll start there automatically.)</div>
+            </div>
+          )}
           {!playerView && state.encounters?.pending && (() => {
             const pe = state.encounters.pending, t = formatTime(pe.at);
             return (

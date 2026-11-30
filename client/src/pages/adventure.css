@@ -245,3 +245,5 @@
 .adv-modes button:last-child { border-right: none; }
 .adv-modes button.active { color: #c9a84c; background: #1e1a0c; }
 .adv-modes button:disabled { opacity: 0.5; cursor: default; }
+
+.frag-notice.place-notice { border-color: #ffd24a; box-shadow: 0 0 24px rgba(255,210,74,0.3); }
