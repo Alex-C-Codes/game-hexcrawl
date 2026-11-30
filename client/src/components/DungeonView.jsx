@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 //   visibleLevelIds — limit the layer buttons (e.g. player view shows explored layers only)
 //   focus        — { levelId, x, y }: switch to that layer and centre on it when it changes
 // Changing `data` keeps the current pan/zoom (used when flipping to player view).
-export default function DungeonView({ data, session, onSquareClick, visibleLevelIds, focus, children }) {
+export default function DungeonView({ data, session, onSquareClick, visibleLevelIds, focus, fitSignal, overlayTop, overlayBelow, children }) {
   const frameRef = useRef(null);
   const ready = useRef(false);
   const loadedOnce = useRef(false);
@@ -50,19 +50,22 @@ export default function DungeonView({ data, session, onSquareClick, visibleLevel
     w?.editorViewCenterOn?.(focus.x, focus.y, focus.zoom);
   }, [focus?.levelId, focus?.x, focus?.y, focus?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const shown = levels.filter(l => !visibleLevelIds || visibleLevelIds.includes(l.id));
+  // Bump fitSignal to fit all revealed squares on screen
+  useEffect(() => { if (ready.current && fitSignal) win()?.editorViewFitRevealed?.(); }, [fitSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <div className="adv-mapview">
-      {shown.length > 1 && (
-        <div className="adv-layerbar">
-          {levels.map((l, i) => (!visibleLevelIds || visibleLevelIds.includes(l.id)) && (
-            <button key={l.id} className={i === active ? 'active' : ''}
-              onClick={() => win()?.editorViewSwitchLevel?.(i)}>
-              {l.name}
-            </button>
-          ))}
+      <div className="adv-top">
+        <div className="adv-toprow">
+          <div className="adv-layerbar">
+            {levels.filter(l => !visibleLevelIds || visibleLevelIds.includes(l.id)).length > 1 && levels.map((l, i) => (!visibleLevelIds || visibleLevelIds.includes(l.id)) && (
+              <button key={l.id} className={i === active ? 'active' : ''} onClick={() => win()?.editorViewSwitchLevel?.(i)}>{l.name}</button>
+            ))}
+          </div>
+          {overlayTop && <div className="adv-topright">{overlayTop}</div>}
         </div>
-      )}
+        {overlayBelow}
+      </div>
       {children}
       <iframe ref={frameRef} className="adv-dungeon-frame" src="/dungeon-view.html" title="Dungeon" />
     </div>

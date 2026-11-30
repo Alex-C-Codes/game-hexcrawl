@@ -1447,7 +1447,7 @@
       drawRoute({ type: currentRouteType, points: pendingRoutePoints }, size, cxOff, cyOff);
     }
 
-    if (viewMode) drawFog(size, cxOff, cyOff, margin);
+    if (viewMode) { drawFog(size, cxOff, cyOff, margin); drawWorldEdge(size, cxOff, cyOff, margin); }
 
     // Draw content-link badges on linked hexes
     for (const [k, links] of L().hexLinks) {
@@ -1572,6 +1572,43 @@
       }
     }
     ctx.restore();
+  }
+
+  // Edge of the world: hexes the party has seen past the end of the map,
+  // drawn as drifting mist so players know there's nothing beyond.
+  function edgeNoise(q, r, i) {
+    let h = (q * 374761393 + r * 668265263 + i * 2246822519) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+  function drawWorldEdge(size, cxOff, cyOff, margin) {
+    if (!viewFog?.edge) return;
+    const set = viewFog.sets.get(L().id);
+    if (!set) return;
+    for (const k of set) {
+      if (L().grid.has(k)) continue;
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = hexToPixel(q, r, size);
+      const sx = x + cxOff, sy = y + cyOff;
+      if (sx < -margin || sx > canvas.width + margin || sy < -margin || sy > canvas.height + margin) continue;
+      ctx.save();
+      traceHexPath(sx, sy, size + 0.5);
+      ctx.clip();
+      const g = ctx.createRadialGradient(sx, sy, size * 0.1, sx, sy, size * 1.1);
+      g.addColorStop(0, 'rgba(150,160,178,0.30)'); g.addColorStop(1, 'rgba(70,78,92,0.16)');
+      ctx.fillStyle = g; ctx.fillRect(sx - size, sy - size, size * 2, size * 2);
+      // Soft banks of cloud rather than lines, so it never reads as water
+      for (let i = 0; i < 5; i++) {
+        const wx = sx + (edgeNoise(q, r, i) - 0.5) * size * 1.4, wy = sy + (edgeNoise(q, r, i + 9) - 0.5) * size * 1.3;
+        const rad = size * (0.3 + 0.3 * edgeNoise(q, r, i + 19));
+        const cg = ctx.createRadialGradient(wx, wy, 0, wx, wy, rad);
+        cg.addColorStop(0, `rgba(205,212,225,${0.16 + 0.12 * edgeNoise(q, r, i + 29)})`);
+        cg.addColorStop(1, 'rgba(205,212,225,0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath(); ctx.ellipse(wx, wy, rad * 1.5, rad * 0.75, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
   }
 
   const PARTY_COLORS = { foot: '#ffd24a', mounted: '#f0a040', ship: '#6ab0e8', airship: '#b8d8ff' };
@@ -2403,12 +2440,30 @@
     window.hexmapViewSetMarker = (m) => { viewMarker = m ? { ...m } : null; scheduleRender(); };
     window.hexmapViewSetFog = (fog) => {
       viewFog = fog ? { player: !!fog.player, allowLinks: fog.allowLinks ? new Set(fog.allowLinks) : null,
-        dimLinks: fog.dimLinks ? new Set(fog.dimLinks) : null, sets: new Map(Object.entries(fog.explored || {}).map(([id, keys]) => [id, new Set(keys)])) } : null;
+        dimLinks: fog.dimLinks ? new Set(fog.dimLinks) : null, edge: !!fog.edge, sets: new Map(Object.entries(fog.explored || {}).map(([id, keys]) => [id, new Set(keys)])) } : null;
       scheduleRender();
     };
     window.hexmapViewSetPins  = (pins) => { viewPins = (pins || []).map(p => ({ ...p })); scheduleRender(); };
     window.hexmapViewSetParty = (p) => { viewParty = p ? { ...p } : null; scheduleRender(); };
     window.hexmapViewSetPath  = (p) => { viewPath = p ? { layerId: p.layerId, points: p.points.map(x => ({ ...x })) } : null; scheduleRender(); };
+    // Fit everything explored on the current layer (whole map if nothing is fogged)
+    window.hexmapViewFitExplored = () => {
+      const set = viewFog?.sets.get(L().id);
+      const keys = set ? [...set].filter(k => L().grid.has(k)) : null;
+      if (!keys || !keys.length) { fitView(); return; }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const k of keys) {
+        const [q, r] = k.split(',').map(Number);
+        const { x, y } = hexToPixel(q, r, HEX_SIZE);
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      const pad = HEX_SIZE * 2;
+      scale = Math.min(canvas.width / (maxX - minX + pad * 2), canvas.height / (maxY - minY + pad * 2), 2.5);
+      ox = -((minX + maxX) / 2) * scale;
+      oy = -((minY + maxY) / 2) * scale;
+      scheduleRender();
+    };
     window.hexmapViewCenterOn = (q, r, minScale) => {
       if (minScale && scale < minScale) scale = minScale;
       const { x, y } = hexToPixel(q, r, HEX_SIZE * scale);
@@ -2464,7 +2519,7 @@
         if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
         for (const k of ['hexmapGetLayers', 'hexmapGetActiveLayerIndex', 'hexmapSwitchLayer', 'hexmapFit',
                          'hexmapViewSetMarker', 'hexmapViewCenterOn', 'hexmapViewSetFog', 'hexmapViewSetParty',
-                         'hexmapViewSetPath', 'hexmapViewSetPins', 'cleanupHexmap']) window[k] = null;
+                         'hexmapViewSetPath', 'hexmapViewSetPins', 'hexmapViewFitExplored', 'cleanupHexmap']) window[k] = null;
         window.__hexmapOnLayersChanged = null;
         window.__hexmapOnHexHover = null;
         viewMode = null;

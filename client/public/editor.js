@@ -5782,6 +5782,23 @@ function initView() {
       sets: { revealed: toMap(o.revealed), openDoors: toMap(o.openDoors), found: toMap(o.found) } } : null;
     scheduleRender();
   };
+  // Fit every revealed square on this layer (the whole layer if nothing is revealed)
+  window.editorViewFitRevealed = function () {
+    const set = viewSessionSet('revealed');
+    if (!set || !set.size) { fitView(); scheduleRender(); return; }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const k of set) {
+      const [x, y] = k.split(',').map(Number);
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    const cols = maxX - minX + 3, rows = maxY - minY + 3; // one square of margin all round
+    view.scale = Math.max(0.15, Math.min(4, canvas.width / (cols * TILE_SIZE), canvas.height / (rows * TILE_SIZE)));
+    const s = tileS();
+    view.ox = canvas.width / 2 - ((minX + maxX + 1) / 2) * s;
+    view.oy = canvas.height / 2 - ((minY + maxY + 1) / 2) * s;
+    scheduleRender();
+  };
   window.editorViewCenterOn = function (x, y, minScale) {
     if (minScale && view.scale < minScale) view.scale = minScale;
     const s = tileS();

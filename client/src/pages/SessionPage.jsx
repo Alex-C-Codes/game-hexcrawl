@@ -8,12 +8,12 @@ import { hexKey, hexesWithin, stripDungeon } from '../lib/adventure';
 import { roomAt, findEntry, playerDungeonData, dungeonState, toggleKey, addKeys } from '../lib/dungeon';
 import { sanitizeHtml } from '../lib/sanitizeHtml';
 import { BIOME_LABEL } from '../lib/biomes';
-import { FREQUENCIES, DEFAULT_RULE, chanceText, checkTimes, rollChance, rollOnTable, tableForHex } from '../lib/encounters';
+import { FREQUENCIES, DEFAULT_RULE, chanceText, checkTimes, rollChance, rollOnTable, tableForHex, sourceLabel } from '../lib/encounters';
 import {
   TRAVEL_MODES, layerIndex, findPath, hexCost, formatTime, formatHours, revealAround,
   REST_RULES, MAX_EXHAUSTION, LONG_REST_HOURS, withRestDefaults, passTime, longRest, exhaustionGained,
   exhaustionEffects, hoursUntilExhaustion, withRations, eatRations,
-  loadSession, saveSessionState, renameSession, syncExploredToLink,
+  loadSession, saveSessionState, renameSession, syncExploredToLink, loadPublishedAdventure, getPublishedVersion,
 } from '../lib/session';
 import './adventure.css';
 
@@ -64,6 +64,7 @@ export default function SessionPage() {
   const [dungeon, setDungeon] = useState(null);      // DM preview overlay
   const [dTool, setDTool] = useState('move');        // in a dungeon: move | reveal | hide
   const [dungeonFocus, setDungeonFocus] = useState(null);
+  const [dungeonFit, setDungeonFit] = useState(0);
   const [travelling, setTravelling] = useState(false);
   const [restPrompt, setRestPrompt] = useState(null);  // travel paused before exhaustion
   const pushOnRef = useRef(false);                     // the DM chose to push on regardless
@@ -88,6 +89,34 @@ export default function SessionPage() {
         : e.message }));
     return () => { live = false; clearInterval(timerRef.current); };
   }, [id]);
+
+  // Pick up a Republish without reopening the session: check when the tab
+  // regains focus and every minute. Only the adventure is swapped; the
+  // party, clock and everything they've explored stay as they are.
+  const [reloadNote, setReloadNote] = useState(null);
+  async function reloadAdventure(manual) {
+    const cur = loaded.adventure;
+    if (!cur) return;
+    try {
+      const pub = await loadPublishedAdventure(cur.id);
+      if (pub.version !== cur.version) {
+        setLoaded(l => ({ ...l, adventure: pub }));
+        setReloadNote(`Updated to the latest published version (v${pub.version}).`);
+      } else if (manual) setReloadNote(`Already up to date (v${pub.version}).`);
+    } catch (e) { if (manual) setReloadNote(`Couldn’t reload: ${e.message}`); }
+  }
+  const reloadRef = useRef(null);
+  reloadRef.current = reloadAdventure;
+  useEffect(() => {
+    if (!loaded.adventure) return;
+    const check = async () => {
+      const v = await getPublishedVersion(loaded.adventure.id).catch(() => null);
+      if (v != null && v !== loaded.adventure.version) reloadRef.current?.(false);
+    };
+    window.addEventListener('focus', check);
+    const t = setInterval(check, 60000);
+    return () => { window.removeEventListener('focus', check); clearInterval(t); };
+  }, [loaded.adventure?.id, loaded.adventure?.version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const adventure = loaded.adventure;
   const dm = adventure?.dm_data;
@@ -293,6 +322,22 @@ export default function SessionPage() {
     if (st.inDungeon?.x != null) setDungeonFocus({ levelId: st.inDungeon.levelId, x: st.inDungeon.x, y: st.inDungeon.y, zoom: 2, nonce: Date.now() });
     else if (st.party) focusHex(st.party.layerId, st.party.q, st.party.r, 1.6);
   }
+  // Travel modes the party can use: the DM can take away ones they don't have
+  const modesAvailable = (st) => ({ foot: true, mounted: true, ship: true, airship: true, ...(st?.modesAvailable || {}) });
+  function setTravelMode(k) {
+    if (timerRef.current) return;
+    const st = stateRef.current;
+    if (!modesAvailable(st)[k] || st.travelMode === k) return;
+    commit({ ...st, travelMode: k,
+      explored: st.party ? revealAround(st.explored, layerById.get(st.party.layerId), st.party, k, sight) : st.explored,
+      log: logAt(st.log, st.hours, `Now travelling ${TRAVEL_MODES[k].label.toLowerCase()}`) });
+  }
+
+  // Fit everything the party has explored onto the screen
+  function fitExplored() {
+    if (stateRef.current.inDungeon) setDungeonFit(n => n + 1);
+    else window.hexmapViewFitExplored?.();
+  }
   function setDiscovered(id, on) {
     const st = stateRef.current, name = dm.battlemaps[id]?.name || 'a dungeon';
     commit({ ...st, discovered: { ...(st.discovered || {}), [id]: on },
@@ -372,6 +417,8 @@ export default function SessionPage() {
     if (planRef.current?.points?.length) { startTravel(); return true; }
     return false;
   }
+  const fitRef = useRef(null);
+  fitRef.current = fitExplored;
   const continueRef = useRef(null);
   continueRef.current = continueAction;
   const planRef = useRef(null);
@@ -402,7 +449,7 @@ export default function SessionPage() {
     const res = findPath(indexes.get(layerId), s.party, { q, r }, s.travelMode);
     if (!res) setPlan({ layerId, target: { q, r }, error: `No route there ${TRAVEL_MODES[s.travelMode].label.toLowerCase()}.` });
     else if (!res.points.length) setPlan(null);
-    else setPlan({ layerId, target: { q, r }, points: res.points, hours: res.hours });
+    else setPlan({ layerId, target: { q, r }, points: res.points, hours: res.hours, roadSteps: res.roadSteps });
   }
 
   function brushHexes(layerId, q, r, reveal) {
@@ -452,6 +499,7 @@ export default function SessionPage() {
       }
       if (e.key === 'v' || e.key === 'V') setPlayerView(v => !v);
       if (e.key === 'f' || e.key === 'F') findPartyRef.current?.();
+      if (e.key === 'e' || e.key === 'E') fitRef.current?.();
       if (e.key === 'Escape') { stopTravel(); setPlan(null); }
     };
     window.addEventListener('keydown', onKey);
@@ -465,8 +513,9 @@ export default function SessionPage() {
     if (!state) return null;
     const disc = JSON.parse(discoveredJson);
     const hiddenDungeons = Object.keys(dm?.battlemaps || {}).filter(id => !disc[id]);
-    return { explored: state.explored, player: playerView, allowLinks: sharedIds.filter(id => !hiddenDungeons.includes(id)), dimLinks: hiddenDungeons };
-  }, [state?.explored, playerView, sharedIds, discoveredJson]); // eslint-disable-line react-hooks/exhaustive-deps
+    return { explored: state.explored, player: playerView, allowLinks: sharedIds.filter(id => !hiddenDungeons.includes(id)), dimLinks: hiddenDungeons,
+      edge: state.worldEdge !== 'off' };
+  }, [state?.explored, playerView, sharedIds, discoveredJson, state?.worldEdge]); // eslint-disable-line react-hooks/exhaustive-deps
   const exploredLayers = useMemo(() => Object.keys(state?.explored || {}).filter(k => state.explored[k]?.length), [state?.explored]); // eslint-disable-line react-hooks/exhaustive-deps
   const party = state?.party ? { ...state.party, mode: state.travelMode } : null;
   const pathOverlay = useMemo(() => (plan?.points && state?.party
@@ -498,82 +547,45 @@ export default function SessionPage() {
   const partyLabel = state.party ? hexLabel(state.party.layerId, state.party.q, state.party.r) : 'Not placed';
   const links = selected?.links || [];
 
-  const overlays = (
+  const dungeonBar = inDungeon && (
+    <div className="adv-travelbar">
+      <span><b>{dungeonItem?.name}</b>{inDungeon.x == null ? ' · click a square to place the party' : ''}</span>
+      {!playerView && (
+        <div className="adv-seg" style={{ minWidth: 260 }}>
+          {[['move', 'Move party & doors'], ['reveal', 'Reveal room'], ['hide', 'Hide room']].map(([k, label]) => (
+            <button key={k} className={dTool === k ? 'active' : ''} onClick={() => setDTool(k)}>{label}</button>
+          ))}
+        </div>
+      )}
+      {inDungeon.x != null && <button className="adv-btn small" onClick={() => setDungeonFocus({ levelId: inDungeon.levelId, x: inDungeon.x, y: inDungeon.y, nonce: Date.now() })}>Centre</button>}
+      <button className="adv-btn small primary" onClick={leaveDungeon}>Leave dungeon</button>
+    </div>
+  );
+
+  // Overlay layout: a top row (layers on the left, clock and buttons on the
+  // right), pop-ups beneath it, and a bottom row (rations · travel · log).
+  // Each sits in its own flex slot so nothing overlaps on a narrow screen.
+  const overlayTop = (
     <>
-          <div className="adv-clockbar">
+          {!inDungeon && (
+            <div className="adv-modes" title="How the party travels (changes route, speed and how far they can see)">
+              {Object.entries(TRAVEL_MODES).filter(([k]) => modesAvailable(state)[k]).map(([k, v]) => (
+                <button key={k} className={state.travelMode === k ? 'active' : ''} disabled={travelling} onClick={() => setTravelMode(k)}>{v.label}</button>
+              ))}
+            </div>
+          )}
+          <div className="adv-clockbar adv-clockpill">
             <b>Day {time.day}</b> · {time.clock} · {time.part}
-            <span className="adv-muted"> · {TRAVEL_MODES[state.travelMode].label}</span>
+            {inDungeon && <span className="adv-muted"> · {TRAVEL_MODES[state.travelMode].label}</span>}
             {state.exhaustion > 0 && <span className={`adv-exh lvl${Math.min(state.exhaustion, 6)}`} style={{ marginLeft: 8 }}>Exhaustion {state.exhaustion}</span>}
           </div>
-          {plan && !playerView && plan.error && (
-            <div className="adv-travelbar"><span className="adv-error">{plan.error}</span>
-              {selected && <button className="adv-btn small" onClick={() => placeParty(selected.layerId, selected.q, selected.r)}>Place party here</button>}
-              <button className="adv-btn small" onClick={() => setPlan(null)}>Cancel</button>
-            </div>
-          )}
-          {plan?.points && (
-            <div className="adv-travelbar">
-              <span>To <b>{playerView && !(state.explored?.[plan.layerId] || []).includes(hexKey(plan.target.q, plan.target.r))
-                ? 'an unexplored hex' : hexLabel(plan.layerId, plan.target.q, plan.target.r)}</b> · {plan.points.length} hex{plan.points.length === 1 ? '' : 'es'} · {formatHours(plan.hours)}</span>
-              {!travelling && exhaustionGained(state, plan.hours) > 0 && (
-                <span className="adv-error">+{exhaustionGained(state, plan.hours)} exhaustion on the way without a long rest</span>
-              )}
-              {travelling
-                ? <button className="adv-btn small primary" onClick={stopTravel}>Stop (Space)</button>
-                : <>
-                    <button className="adv-btn small primary" onClick={startTravel}>Travel (Space)</button>
-                    <button className="adv-btn small" onClick={stepOnce}>One hex</button>
-                    {!playerView && <button className="adv-btn small" onClick={() => placeParty(plan.layerId, plan.target.q, plan.target.r)}>Jump there</button>}
-                    <button className="adv-btn small" onClick={() => setPlan(null)}>Cancel</button>
-                  </>}
-            </div>
-          )}
-          {playerView && state.encounters?.pending && (
-            <div className="enc-notice">
-              <div className="enc-notice-title">⚠ Random encounter!</div>
-              {state.encounters.pending.shown
-                ? <>
-                    <div className="enc-text">{state.encounters.pending.result.text}{state.encounters.pending.result.quantity ? ` (${state.encounters.pending.result.quantity.total})` : ''}</div>
-                    <button className="adv-btn small" style={{ marginTop: 6 }} onClick={() => resolveEncounter('run')}>Continue (Space)</button>
-                  </>
-                : <div className="adv-muted">Something crosses the party’s path…</div>}
-            </div>
-          )}
-          {state.notice && (
-            <div className="frag-notice" style={{ top: playerView && state.encounters?.pending ? 150 : 52 }}>
-              <div className="frag-notice-title">🗺 Map fragment: {state.notice.title}</div>
-              {state.notice.text && <div className="enc-text">{state.notice.text}</div>}
-              <button className="adv-btn small" style={{ marginTop: 6 }} onClick={dismissNotice}>Dismiss (Space)</button>
-            </div>
-          )}
-          {playerView && <PlayerLog log={state.log} />}
-          {playerView && <RationsWidget compact rations={state.rations} day={Math.floor(state.hours / 24)} onChange={setRations} />}
-          {restPrompt && (() => {
-            const t = formatTime(restPrompt.at), night = t.part === 'Night' || t.part === 'Evening';
-            return (
-              <div className="enc-card rest-card">
-                <h3>{night ? 'Night falls on the road' : 'The party is worn out'}</h3>
-                <div className="enc-text">
-                  It’s Day {t.day}, {t.clock}. The party hasn’t had a long rest in {formatHours(restPrompt.at - state.lastRestAt)}.
-                  Pressing on means a level of exhaustion{state.exhaustion + restPrompt.gained > 1 ? ` (level ${Math.min(6, state.exhaustion + restPrompt.gained)})` : ''}.
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button className="adv-btn small primary" onClick={() => { setRestPrompt(null); doLongRest(LONG_REST_HOURS, 'Made camp for a long rest (8 hours)'); }}>Long rest (Space)</button>
-                  <button className="adv-btn small" onClick={() => {
-                    setRestPrompt(null);
-                    const h = stateRef.current.hours, today8 = Math.floor(h / 24) * 24 + 8, morning = h < today8 ? today8 : today8 + 24;
-                    doLongRest(Math.max(LONG_REST_HOURS, morning - h), 'Made camp until morning (long rest)');
-                  }}>Camp until morning</button>
-                  <button className="adv-btn small" onClick={() => { setRestPrompt(null); pushOnRef.current = true; startTravel(); }}>Push on</button>
-                </div>
-                <div className="adv-muted">After resting, press Travel to carry on along the same route.</div>
-              </div>
-            );
-          })()}
-          <div className="adv-topright">
+            <button className="adv-btn small" onClick={fitExplored} title="Fit everything explored on screen (E)">⤢ Fit explored</button>
             <button className="adv-btn small" onClick={findParty} title="Centre on the party (F)">◎ Find party</button>
             {playerView && <button className="adv-btn small" onClick={() => setPlayerView(false)}>Exit player view (V){state.encounters?.pending ? ' ●' : ''}</button>}
-          </div>
+    </>
+  );
+  const overlayBelow = (
+    <>
           {!playerView && state.encounters?.pending && (() => {
             const pe = state.encounters.pending, t = formatTime(pe.at);
             return (
@@ -581,7 +593,7 @@ export default function SessionPage() {
                 <h3>Random encounter</h3>
                 <div className="adv-muted">
                   Day {t.day} {t.clock} · {hexLabel(pe.hex.layerId, pe.hex.q, pe.hex.r)} · {pe.tableName}
-                  {pe.source === 'region' ? ' (painted region)' : pe.source === 'terrain' ? ' (terrain)' : ' (default)'}
+                  {` (${sourceLabel(pe.source)})`}
                 </div>
                 <div className="adv-muted">
                   {pe.chance.roll ? <>Check: rolled {pe.chance.roll} on d{pe.chance.y} · </> : null}Table: rolled {pe.result.roll} on {pe.result.die}
@@ -608,21 +620,79 @@ export default function SessionPage() {
               </div>
             );
           })()}
+          {playerView && state.encounters?.pending && (
+            <div className="enc-notice">
+              <div className="enc-notice-title">⚠ Random encounter!</div>
+              {state.encounters.pending.shown
+                ? <>
+                    <div className="enc-text">{state.encounters.pending.result.text}{state.encounters.pending.result.quantity ? ` (${state.encounters.pending.result.quantity.total})` : ''}</div>
+                    <button className="adv-btn small" style={{ marginTop: 6 }} onClick={() => resolveEncounter('run')}>Continue (Space)</button>
+                  </>
+                : <div className="adv-muted">Something crosses the party’s path…</div>}
+            </div>
+          )}
+          {state.notice && (
+            <div className="frag-notice">
+              <div className="frag-notice-title">🗺 Map fragment: {state.notice.title}</div>
+              {state.notice.text && <div className="enc-text">{state.notice.text}</div>}
+              <button className="adv-btn small" style={{ marginTop: 6 }} onClick={dismissNotice}>Dismiss (Space)</button>
+            </div>
+          )}
     </>
   );
-
-  const dungeonBar = inDungeon && (
-    <div className="adv-travelbar">
-      <span><b>{dungeonItem?.name}</b>{inDungeon.x == null ? ' · click a square to place the party' : ''}</span>
-      {!playerView && (
-        <div className="adv-seg" style={{ minWidth: 260 }}>
-          {[['move', 'Move party & doors'], ['reveal', 'Reveal room'], ['hide', 'Hide room']].map(([k, label]) => (
-            <button key={k} className={dTool === k ? 'active' : ''} onClick={() => setDTool(k)}>{label}</button>
-          ))}
-        </div>
-      )}
-      {inDungeon.x != null && <button className="adv-btn small" onClick={() => setDungeonFocus({ levelId: inDungeon.levelId, x: inDungeon.x, y: inDungeon.y, nonce: Date.now() })}>Centre</button>}
-      <button className="adv-btn small primary" onClick={leaveDungeon}>Leave dungeon</button>
+  const bottomBar = (
+    <div className="adv-bottombar">
+      <div className="adv-bb-side">{playerView && <RationsWidget compact rations={state.rations} day={Math.floor(state.hours / 24)} onChange={setRations} />}</div>
+      <div className="adv-bb-center">
+          {restPrompt && (() => {
+            const t = formatTime(restPrompt.at), night = t.part === 'Night' || t.part === 'Evening';
+            return (
+              <div className="enc-card rest-card">
+                <h3>{night ? 'Night falls on the road' : 'The party is worn out'}</h3>
+                <div className="enc-text">
+                  It’s Day {t.day}, {t.clock}. The party hasn’t had a long rest in {formatHours(restPrompt.at - state.lastRestAt)}.
+                  Pressing on means a level of exhaustion{state.exhaustion + restPrompt.gained > 1 ? ` (level ${Math.min(6, state.exhaustion + restPrompt.gained)})` : ''}.
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button className="adv-btn small primary" onClick={() => { setRestPrompt(null); doLongRest(LONG_REST_HOURS, 'Made camp for a long rest (8 hours)'); }}>Long rest (Space)</button>
+                  <button className="adv-btn small" onClick={() => {
+                    setRestPrompt(null);
+                    const h = stateRef.current.hours, today8 = Math.floor(h / 24) * 24 + 8, morning = h < today8 ? today8 : today8 + 24;
+                    doLongRest(Math.max(LONG_REST_HOURS, morning - h), 'Made camp until morning (long rest)');
+                  }}>Camp until morning</button>
+                  <button className="adv-btn small" onClick={() => { setRestPrompt(null); pushOnRef.current = true; startTravel(); }}>Push on</button>
+                </div>
+                <div className="adv-muted">After resting, press Travel to carry on along the same route.</div>
+              </div>
+            );
+          })()}
+          {plan && !playerView && plan.error && (
+            <div className="adv-travelbar"><span className="adv-error">{plan.error}</span>
+              {selected && <button className="adv-btn small" onClick={() => placeParty(selected.layerId, selected.q, selected.r)}>Place party here</button>}
+              <button className="adv-btn small" onClick={() => setPlan(null)}>Cancel</button>
+            </div>
+          )}
+          {plan?.points && (
+            <div className="adv-travelbar">
+              <span>To <b>{playerView && !(state.explored?.[plan.layerId] || []).includes(hexKey(plan.target.q, plan.target.r))
+                ? 'an unexplored hex' : hexLabel(plan.layerId, plan.target.q, plan.target.r)}</b> · {plan.points.length} hex{plan.points.length === 1 ? '' : 'es'} · {formatHours(plan.hours)}
+                {plan.roadSteps ? <span className="adv-muted"> · {plan.roadSteps === plan.points.length ? 'all by road' : `${plan.roadSteps} by road`}</span> : null}</span>
+              {!travelling && exhaustionGained(state, plan.hours) > 0 && (
+                <span className="adv-error">+{exhaustionGained(state, plan.hours)} exhaustion on the way without a long rest</span>
+              )}
+              {travelling
+                ? <button className="adv-btn small primary" onClick={stopTravel}>Stop (Space)</button>
+                : <>
+                    <button className="adv-btn small primary" onClick={startTravel}>Travel (Space)</button>
+                    <button className="adv-btn small" onClick={stepOnce}>One hex</button>
+                    {!playerView && <button className="adv-btn small" onClick={() => placeParty(plan.layerId, plan.target.q, plan.target.r)}>Jump there</button>}
+                    <button className="adv-btn small" onClick={() => setPlan(null)}>Cancel</button>
+                  </>}
+            </div>
+          )}
+        {dungeonBar}
+      </div>
+      <div className="adv-bb-side adv-bb-right">{playerView && <PlayerLog log={state.log} />}</div>
     </div>
   );
 
@@ -631,26 +701,28 @@ export default function SessionPage() {
       <div className={`adv-view${playerView ? ' adv-playerview' : ''}`}>
         {inDungeon && dungeonData && (
           <DungeonView key={'dng:' + inDungeon.id} data={dungeonData} session={dungeonSession} onSquareClick={onSquareClick}
-            visibleLevelIds={playerView ? dungeonLevelsSeen : null} focus={dungeonFocus}>
-            {overlays}
-            {dungeonBar}
+            visibleLevelIds={playerView ? dungeonLevelsSeen : null} focus={dungeonFocus} fitSignal={dungeonFit}
+            overlayTop={overlayTop} overlayBelow={overlayBelow}>
+            {bottomBar}
           </DungeonView>
         )}
         {!inDungeon && (
         <HexmapView key={adventure.id + ':' + adventure.version} data={dm.hexmap.data}
           layerId={state.party?.layerId || dm.adventure.start?.layerId}
           fog={fog} party={party} path={pathOverlay} pins={pinsOverlay} onHexClick={onHexClick}
-          visibleLayerIds={playerView ? exploredLayers : null}>
-          {overlays}
+          visibleLayerIds={playerView ? exploredLayers : null} overlayTop={overlayTop} overlayBelow={overlayBelow}>
+          {bottomBar}
         </HexmapView>
         )}
 
         {!playerView && (
           <div className="adv-panel">
             <div>
-              <div className="adv-muted"><Link to="/play" style={{ color: '#8a8070' }}>← Adventures</Link> · {adventure.name}</div>
+              <div className="adv-muted"><Link to="/play" style={{ color: '#8a8070' }}>← Adventures</Link> · {adventure.name} · v{adventure.version}
+                {' · '}<a href="#" style={{ color: '#8a8070' }} title="Load the latest published version of this adventure" onClick={e => { e.preventDefault(); reloadAdventure(true); }}>reload</a></div>
               <input type="text" value={sessionName} style={{ marginTop: 6, fontSize: '1rem', color: '#c9a84c' }}
                 onChange={e => setSessionName(e.target.value)} onBlur={() => renameSession(id, sessionName.trim() || 'Session').catch(() => {})} />
+              {reloadNote && <div className="adv-ok" style={{ marginTop: 4 }}>{reloadNote}</div>}
               <div className="adv-muted" style={{ marginTop: 4 }}>
                 {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? <span className="adv-error">Couldn’t save — check your connection</span> : 'All changes saved'}
               </div>
@@ -666,8 +738,19 @@ export default function SessionPage() {
               {state.party && <button className="adv-btn small" style={{ marginTop: 6 }} onClick={() => focusHex(state.party.layerId, state.party.q, state.party.r)}>Centre on party</button>}
               <div className="adv-seg" style={{ marginTop: 10 }}>
                 {Object.entries(TRAVEL_MODES).map(([k, v]) => (
-                  <button key={k} className={state.travelMode === k ? 'active' : ''} disabled={travelling}
-                    onClick={() => update(st => ({ travelMode: k, explored: st.party ? revealAround(st.explored, layerById.get(st.party.layerId), st.party, k, sight) : st.explored }))}>{v.label}</button>
+                  <button key={k} className={state.travelMode === k ? 'active' : ''} disabled={travelling || !modesAvailable(state)[k]}
+                    onClick={() => setTravelMode(k)}>{v.label}</button>
+                ))}
+              </div>
+              <div className="adv-muted" style={{ marginTop: 6, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                The party has:
+                {['mounted', 'ship', 'airship'].map(k => (
+                  <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                    <input type="checkbox" style={{ accentColor: '#c9a84c' }} checked={modesAvailable(state)[k]}
+                      onChange={e => update(st => ({ modesAvailable: { ...modesAvailable(st), [k]: e.target.checked },
+                        travelMode: !e.target.checked && st.travelMode === k ? 'foot' : st.travelMode }))} />
+                    {k === 'mounted' ? 'mounts' : k === 'ship' ? 'a ship' : 'an airship'}
+                  </label>
                 ))}
               </div>
             </div>
@@ -754,20 +837,25 @@ export default function SessionPage() {
                     )}
                     <div className="adv-muted" style={{ marginTop: 4 }}>
                       Here: {here ? <b style={{ color: '#e0d8c8', fontWeight: 'normal' }}>{here.name}</b> : 'no table'}
-                      {here ? ` (${here.source === 'region' ? 'painted region' : here.source === 'terrain' ? 'terrain' : 'default'})` : ''}
+                      {here ? ` (${sourceLabel(here.source)})` : ''}
                     </div>
                     {(() => {
                       // Say plainly why encounters can't happen right now
                       const tableCount = Object.keys(dm.encounterTables || {}).length;
                       const enc = dm.adventure?.encounters || {};
-                      const assigned = !!enc.defaultTable || Object.values(enc.byBiome || {}).some(Boolean);
+                      const assigned = !!enc.defaultTable || Object.values(enc.byBiome || {}).some(Boolean) || Object.values(enc.byRoute || {}).some(Boolean);
                       let why = null;
                       if (rule.every === 'off') why = 'Encounter checks are switched off for this session.';
                       else if (!tableCount) why = assigned
                         ? 'This adventure lists an encounter table, but the published copy doesn’t include it. Open the adventure and click Republish, then reopen this session.'
                         : 'The published copy of this adventure has no encounter tables. Make one (Create → Encounter Table), then in the Adventure editor set it as the Default table or assign it to terrain (or paint it on the hex map), Republish, and reopen this session.';
                       else if (!here) why = 'No table covers the party’s hex. Set a Default table in the Adventure editor (or assign this terrain, or paint this region), then Republish.';
-                      if (why) return <div className="enc-why">⚠ No encounters can happen: {why}</div>;
+                      if (why) return (
+                        <div className="enc-why">⚠ No encounters can happen: {why}
+                          <div style={{ marginTop: 6 }}><button className="adv-btn small" onClick={() => reloadAdventure(true)}>Load latest published version</button>
+                            <span className="adv-muted"> (this session is using v{adventure.version})</span></div>
+                        </div>
+                      );
                       if (typeof rule.every === 'number') {
                         const wait = Math.max(0, nextAt - state.hours);
                         return <div className="adv-muted" style={{ marginTop: 4 }}>Encounters are live. Next check in {formatHours(wait)}{wait > 12 ? ' (use Check now to roll sooner)' : ''}.</div>;
@@ -827,6 +915,10 @@ export default function SessionPage() {
                   <input type="range" min={0} max={4} value={brush} onChange={e => setBrush(Number(e.target.value))} style={{ width: '100%', accentColor: '#c9a84c' }} />
                 </label>
               )}
+              <label className="adv-radio" style={{ padding: '6px 0 0' }}>
+                <input type="checkbox" checked={state.worldEdge !== 'off'} onChange={e => update(() => ({ worldEdge: e.target.checked ? 'mist' : 'off' }))} />
+                <span className="adv-muted">Show the edge of the world as mist once the party sees it</span>
+              </label>
               <div className="adv-muted" style={{ marginTop: 6 }}>
                 {tool === 'move' ? 'Click the hex the players choose, then press Space to travel (Space again stops). Space also clears pop-ups. Esc cancels.'
                   : tool === 'marker' ? 'Click a hex to drop a quest marker the players can see, even on unexplored hexes.'

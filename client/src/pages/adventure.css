@@ -206,3 +206,42 @@
 }
 
 .enc-why { margin-top: 6px; padding: 8px 10px; border: 1px solid #7a4a20; border-radius: 4px; background: #1e1408; color: #e8b070; font-size: 0.76rem; line-height: 1.45; }
+
+/* ── Overlay layout on the play maps ──
+   Top: layer buttons left, clock + map buttons right, pop-ups below.
+   Bottom: rations · travel bar · journey log. Empty space lets clicks through. */
+.adv-top {
+  position: absolute; top: 10px; left: 10px; right: 10px; z-index: 3;
+  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+}
+.adv-top > *, .adv-toprow > * { pointer-events: auto; }
+.adv-toprow { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; pointer-events: none !important; }
+.adv-layerbar { position: static; display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.adv-layerbar:empty { display: none; }
+.adv-topright { position: static; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; margin-left: auto; }
+.adv-topright .adv-btn { background: rgba(10,8,6,0.85); }
+.adv-clockbar.adv-clockpill { position: static; transform: none; pointer-events: none; }
+.adv-top .enc-notice, .adv-top .frag-notice { position: static; transform: none; align-self: center; }
+.adv-top .enc-card { position: static; align-self: flex-end; }
+
+.adv-bottombar {
+  position: absolute; bottom: 12px; left: 10px; right: 10px; z-index: 3;
+  display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; pointer-events: none;
+}
+.adv-bb-side { flex: 0 0 auto; pointer-events: none; }
+.adv-bb-side > * { pointer-events: auto; }
+.adv-bb-right { margin-left: auto; order: 3; }
+.adv-bb-center {
+  flex: 1 1 360px; order: 2; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
+}
+.adv-bb-center > * { pointer-events: auto; }
+.adv-bottombar .adv-travelbar { position: static; transform: none; max-width: 100%; }
+.adv-bottombar .enc-card.rest-card { position: static; transform: none; max-width: 100%; }
+.adv-bottombar .rations-pill, .adv-bottombar .rations-float,
+.adv-bottombar .plog-pill, .adv-bottombar .plog-float { position: static; }
+
+.adv-modes { display: flex; border: 1px solid #3a3020; border-radius: 14px; overflow: hidden; background: rgba(10,8,6,0.88); }
+.adv-modes button { background: none; border: none; border-right: 1px solid #3a3020; color: #8a8070; font-family: Georgia, serif; font-size: 0.72rem; padding: 5px 10px; cursor: pointer; }
+.adv-modes button:last-child { border-right: none; }
+.adv-modes button.active { color: #c9a84c; background: #1e1a0c; }
+.adv-modes button:disabled { opacity: 0.5; cursor: default; }

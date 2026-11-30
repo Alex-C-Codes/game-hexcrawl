@@ -80,7 +80,13 @@ export function findPath(index, from, to, mode) {
   if (!prev.has(goal)) return null;
   const points = [];
   for (let k = goal; k !== start; k = prev.get(k)) { const [q, r] = k.split(',').map(Number); points.unshift({ q, r }); }
-  return { points, hours: dist.get(goal) };
+  // Steps taken along a road (both ends on it), for the route summary
+  let roadSteps = 0;
+  if (mode === 'foot' || mode === 'mounted') {
+    let last = start;
+    for (const p of points) { const k = hexKey(p.q, p.r); if (index.roads.has(k) && index.roads.has(last)) roadSteps++; last = k; }
+  }
+  return { points, hours: dist.get(goal), roadSteps };
 }
 
 // ── Clock ── stored as hours since the start of day 1
@@ -258,6 +264,23 @@ export async function loadSession(id) {
     .single();
   if (e2) throw e2;
   return { session, adventure: pub };
+}
+
+// The latest published copy of an adventure (after a Republish)
+export async function loadPublishedAdventure(adventureId) {
+  const { data, error } = await supabase
+    .from('published_adventures')
+    .select('id, name, visibility, version, dm_data')
+    .eq('id', adventureId)
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function getPublishedVersion(adventureId) {
+  const { data, error } = await supabase.from('published_adventures').select('version').eq('id', adventureId).maybeSingle();
+  if (error) throw error;
+  return data?.version ?? null;
 }
 
 export async function saveSessionState(id, state) {

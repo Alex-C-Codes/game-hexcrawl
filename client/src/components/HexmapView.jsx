@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 // party ({ layerId, q, r, mode }) and path ({ layerId, points }).
 // Only one can be on a page at a time (hexmap.js uses fixed element ids).
 // Remount it (change `key`) to show different map data.
-export default function HexmapView({ data, layerId, marker, fog, party, path, pins, onHexClick, onLayerChange, visibleLayerIds, children }) {
+export default function HexmapView({ data, layerId, marker, fog, party, path, pins, onHexClick, onLayerChange, visibleLayerIds, overlayTop, overlayBelow, children }) {
   const [layers, setLayers] = useState([]);
   const [active, setActive] = useState(0);
   const latest = useRef({});
@@ -54,16 +54,17 @@ export default function HexmapView({ data, layerId, marker, fog, party, path, pi
 
   return (
     <div className="adv-mapview">
-      {layers.filter(l => !visibleLayerIds || visibleLayerIds.includes(l.id)).length > 1 && (
-        <div className="adv-layerbar">
-          {layers.map((l, i) => (!visibleLayerIds || visibleLayerIds.includes(l.id)) && (
-            <button key={l.id} className={i === active ? 'active' : ''}
-              onClick={() => { window.hexmapSwitchLayer?.(i); window.hexmapFit?.(); }}>
-              {l.name}
-            </button>
-          ))}
+      <div className="adv-top">
+        <div className="adv-toprow">
+          <div className="adv-layerbar">
+            {layers.filter(l => !visibleLayerIds || visibleLayerIds.includes(l.id)).length > 1 && layers.map((l, i) => (!visibleLayerIds || visibleLayerIds.includes(l.id)) && (
+              <button key={l.id} className={i === active ? 'active' : ''} onClick={() => { window.hexmapSwitchLayer?.(i); window.hexmapFit?.(); }}>{l.name}</button>
+            ))}
+          </div>
+          {overlayTop && <div className="adv-topright">{overlayTop}</div>}
         </div>
-      )}
+        {overlayBelow}
+      </div>
       {children}
       <div id="hx-canvas-wrap"><canvas id="hx-canvas" /></div>
     </div>

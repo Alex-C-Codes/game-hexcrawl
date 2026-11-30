@@ -6,7 +6,7 @@ import {
   publishAdventure, getPublishedMeta, setPublishedVisibility, unpublishAdventure, shareUrl,
 } from '../lib/adventure';
 import HexmapView from '../components/HexmapView';
-import { FREQUENCIES, DEFAULT_RULE, chanceText } from '../lib/encounters';
+import { FREQUENCIES, DEFAULT_RULE, chanceText, ROUTE_TABLES } from '../lib/encounters';
 import { BIOME_LABEL } from '../lib/biomes';
 import './adventure.css';
 
@@ -58,7 +58,7 @@ export default function AdventurePage() {
   const allRefs = useMemo(() => (hexmap ? linkedRefs(hexmap.data) : []), [hexmap]);
   const refs = allRefs.filter(r => r.type !== 'fragment');
   const fragmentRefs = allRefs.filter(r => r.type === 'fragment');
-  const enc = { rule: { ...DEFAULT_RULE }, defaultTable: null, byBiome: {}, ...(data.encounters || {}) };
+  const enc = { rule: { ...DEFAULT_RULE }, defaultTable: null, byBiome: {}, byRoute: {}, ...(data.encounters || {}) };
   const setEnc = (patch) => update({ encounters: { ...enc, ...patch } });
   const setRule = (patch) => setEnc({ rule: { ...enc.rule, ...patch } });
   // Terrain types used on this map, most common first
@@ -83,24 +83,37 @@ export default function AdventurePage() {
     update({ start: { layerId: info.layerId, q: info.q, r: info.r } });
   }, []);
 
-  async function save() {
+  // Save to the library only
+  async function saveDraft() {
     await upsert({ id, type: 'adventure', name, data });
     setSaved(true);
     if (!contentId) setSearchParams({ id }, { replace: true });
-    // Visibility applies to the published copy straight away, no republish needed
+    // Not publishable yet (no map or start hex): at least keep the link's visibility in step
     if (published && savedVisibility !== data.visibility) {
       setPublished(await setPublishedVisibility(id, data.visibility));
     }
     setSavedVisibility(data.visibility);
   }
 
+  // Save: once the adventure is published, saving also republishes it, so
+  // sessions and the share link always match what's in the editor.
+  async function save() {
+    if (published && canPublish) return publish();
+    setMsg(null);
+    try { await saveDraft(); }
+    catch (e) { setMsg({ error: e.message || 'Save failed.' }); }
+  }
+
   async function publish() {
     setBusy(true); setMsg(null);
     try {
-      await save();
+      await upsert({ id, type: 'adventure', name, data });
+      setSaved(true);
+      if (!contentId) setSearchParams({ id }, { replace: true });
+      setSavedVisibility(data.visibility);
       const meta = await publishAdventure({ id, name, data });
       setPublished(meta);
-      setMsg({ ok: meta.version > 1 ? `Republished — version ${meta.version}.` : 'Published! Share the link below.' });
+      setMsg({ ok: meta.version > 1 ? `Saved and published (version ${meta.version}). Sessions and the share link are up to date.` : 'Published! Share the link below.' });
     } catch (e) {
       setMsg({ error: /published_adventures|get_published_adventure|schema cache/i.test(e.message || '')
         ? 'Publishing isn’t set up in the database yet. Run the "adventures and publishing" migration in db/supabase/schema.sql in the Supabase SQL editor.'
@@ -130,7 +143,7 @@ export default function AdventurePage() {
             <h1>Adventure</h1>
             <span className={`adv-saved${saved ? '' : ' dirty'}`}>{saved ? 'Saved' : 'Unsaved changes'}</span>
             <span style={{ flex: 1 }} />
-            <button className="adv-btn primary" onClick={save}>Save</button>
+            <button className="adv-btn primary" disabled={busy} onClick={save} title={published ? 'Saves and updates the published copy' : 'Saves to your library'}>{busy ? 'Saving…' : 'Save'}</button>
           </div>
 
           <label className="adv-field">Name
@@ -166,7 +179,7 @@ export default function AdventurePage() {
                 <span><b>{v.label}</b><br /><span className="adv-muted">{v.desc}</span></span>
               </label>
             ))}
-            <div className="adv-muted">Changing this takes effect when you save, without republishing.</div>
+            <div className="adv-muted">Takes effect when you save.</div>
           </div>
 
           <div>
@@ -220,6 +233,20 @@ export default function AdventurePage() {
                     {tables.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
                 </label>
+                <div style={{ marginTop: 10 }}>
+                  <div className="adv-field">Tables on roads <span className="adv-muted">— used on any hex a road runs through, ahead of terrain</span></div>
+                  <div className="enc-biomes">
+                    {Object.entries(ROUTE_TABLES).map(([type, label]) => (
+                      <label key={type} className="enc-biome">
+                        <span>{label}</span>
+                        <select value={enc.byRoute?.[type] || ''} onChange={e => setEnc({ byRoute: { ...enc.byRoute, [type]: e.target.value || undefined } })}>
+                          <option value="">Same as terrain</option>
+                          {tables.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                </div>
                 {hexmap && !!mapBiomes.length && (
                   <div style={{ marginTop: 10 }}>
                     <div className="adv-field">Tables by terrain</div>
@@ -237,7 +264,7 @@ export default function AdventurePage() {
                   </div>
                 )}
                 <div className="adv-muted" style={{ marginTop: 6 }}>
-                  Regions painted in the hex map editor (Attributes → Encounter Table) take priority over terrain.
+                  Order of priority: regions painted in the hex map editor (Attributes → Encounter Table), then roads, then terrain, then the default.
                   {paintedTables.length ? ` This map has painted regions for: ${paintedTables.join(', ')}.` : ''}
                 </div>
               </>
@@ -273,14 +300,15 @@ export default function AdventurePage() {
               <>
                 <div className="adv-muted">
                   Version {published.version}, published {new Date(published.published_at).toLocaleString()}.
-                  Players only see your edits after you republish.
+                  Saving updates the published copy. If you change the hex map, a dungeon or a table in its own editor, click Save (or Republish) here to pull those changes in.
                 </div>
                 <div className="adv-link">
                   <input type="text" readOnly value={shareUrl(id)} onFocus={e => e.target.select()} />
                   <button className="adv-btn small" onClick={copyLink}>{copied ? 'Copied' : 'Copy'}</button>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button className="adv-btn primary" disabled={busy || !canPublish} onClick={publish}>Republish</button>
+                  <button className="adv-btn" disabled={busy || !canPublish} onClick={publish}
+                    title="Also picks up changes you made to the hex map, dungeons or tables in their own editors">Republish</button>
                   <button className="adv-btn" onClick={() => window.open(`/a/${id}`, '_blank')}>Open link</button>
                   <button className="adv-btn danger" disabled={busy} onClick={unpublish}>Unpublish</button>
                 </div>

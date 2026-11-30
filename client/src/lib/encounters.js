@@ -100,13 +100,28 @@ export function rollOnTable(data) {
 }
 
 // ── Which table applies to a hex ──
-// Painted region beats terrain, terrain beats the adventure default.
+// Route types that can have their own table (enc.byRoute[type])
+export const ROUTE_TABLES = { road: 'Roads', trade_route: 'Trade routes' };
+
+// The route types passing through a hex
+export function routesAt(layer, q, r) {
+  const out = new Set();
+  for (const rt of layer?.routes || []) if ((rt.points || []).some(p => p.q === q && p.r === r)) out.add(rt.type);
+  return out;
+}
+
+// Painted region beats roads, roads beat terrain, terrain beats the adventure default.
 export function tableForHex(dm, layerId, q, r) {
   const enc = dm?.adventure?.encounters || {};
   const tables = dm?.encounterTables || {};
   const layer = (dm?.hexmap?.data?.layers || []).find(l => l.id === layerId);
   const painted = (layer?.attributes || []).find(a => a.attrKey === 'encounter' && a.q === q && a.r === r);
   if (painted && tables[painted.value?.id]) return { id: painted.value.id, source: 'region', ...tables[painted.value.id] };
+  const here = routesAt(layer, q, r);
+  for (const type of Object.keys(ROUTE_TABLES)) {
+    const tid = enc.byRoute?.[type];
+    if (tid && here.has(type) && tables[tid]) return { id: tid, source: type === 'road' ? 'road' : 'trade route', ...tables[tid] };
+  }
   const biome = layer?.hexes?.find(h => h.q === q && h.r === r)?.biome;
   const byBiome = enc.byBiome?.[biome];
   if (byBiome && tables[byBiome]) return { id: byBiome, source: 'terrain', ...tables[byBiome] };
@@ -121,6 +136,7 @@ export function tableIdsUsed(hexmapData, encounters) {
     for (const a of layer.attributes || []) if (a.attrKey === 'encounter' && a.value?.id) ids.add(a.value.id);
   }
   for (const id of Object.values(encounters?.byBiome || {})) if (id) ids.add(id);
+  for (const id of Object.values(encounters?.byRoute || {})) if (id) ids.add(id);
   if (encounters?.defaultTable) ids.add(encounters.defaultTable);
   return [...ids];
 }
@@ -136,6 +152,11 @@ export function checkTimes(lastCheckAt, from, to, every) {
 }
 
 // Roll to see whether an encounter happens. Returns { roll, y, x, hit }.
+// How a table came to apply to a hex, for display
+export function sourceLabel(source) {
+  return { region: 'painted region', road: 'road', 'trade route': 'trade route', terrain: 'terrain', default: 'default' }[source] || source;
+}
+
 export function rollChance(x, y) {
   const roll = rollDie(y);
   return { roll, x, y, hit: roll <= x };
