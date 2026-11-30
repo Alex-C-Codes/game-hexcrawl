@@ -32,6 +32,27 @@ const TYPES = [
     desc: 'Chart the wilds. Place biomes, settlements, dungeons, and points of interest across your world.',
   },
   {
+    key: 'adventure',
+    title: 'Adventure',
+    icon: '🧭',
+    href: '/create/adventure',
+    desc: 'Bundle a hex map with its dungeons and lore, choose where the party starts, and publish it with a shareable link.',
+  },
+  {
+    key: 'encounter_table',
+    title: 'Encounter Table',
+    icon: '🎲',
+    href: '/create/encounter',
+    desc: 'Roll tables for random encounters. Paint them onto regions of your hex map or assign them to terrain types.',
+  },
+  {
+    key: 'fragment',
+    title: 'Map Fragment',
+    icon: '🗺',
+    href: '/create/fragment',
+    desc: 'A scrap of map the party can find: it reveals hexes and dungeon rooms, uncovers hidden dungeons, and adds quest markers.',
+  },
+  {
     key: 'settlement',
     title: 'Settlement',
     icon: '🏘️',

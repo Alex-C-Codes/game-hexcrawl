@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 export default function GamePage() {
+  const navigate = useNavigate();
   useEffect(() => {
     // Load CSS
     const link = document.createElement('link');
@@ -74,10 +76,10 @@ export default function GamePage() {
               <span className="mode-name">Expedition</span>
               <span className="mode-desc">The world is forged around you. Explore procedurally generated lands, discover settlements, and face the unknown.</span>
             </div>
-            <div className="mode-card" data-mode="creative">
-              <span className="mode-icon">✍️</span>
-              <span className="mode-name">Creative</span>
-              <span className="mode-desc">Shape the world as Dungeon Master. Place settlements, design hex maps, and craft your story.</span>
+            <div className="mode-card" data-mode="adventure" onClick={() => navigate('/play')}>
+              <span className="mode-icon">🧭</span>
+              <span className="mode-name">Play an Adventure</span>
+              <span className="mode-desc">Run one of your published adventures at the table as Dungeon Master: move the party, reveal the map, keep time.</span>
             </div>
           </div>
         </div>

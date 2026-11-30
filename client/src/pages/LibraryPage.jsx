@@ -4,12 +4,12 @@ import { getAll, remove, upsert } from '../lib/storage';
 
 const LEGACY_KEY = 'hx_content';
 
-const TYPE_LABELS = { battlemap: 'Battlemap', article: 'Article', hexmap: 'Hex Map', faction: 'Faction', item: 'Item', creature: 'Creature', spell: 'Spell' };
-const TYPE_ICONS  = { battlemap: '⚔️', article: '📜', hexmap: '🗺️', faction: '🛡️', item: '💎', creature: '🐉', spell: '✨' };
-const EDIT_PATHS  = { battlemap: '/create/battlemap', article: '/create/article', hexmap: '/create/hexmap', faction: '/create/faction', item: '/create/item', creature: '/create/creature', spell: '/create/spell' };
+const TYPE_LABELS = { battlemap: 'Battlemap', article: 'Article', hexmap: 'Hex Map', faction: 'Faction', item: 'Item', creature: 'Creature', spell: 'Spell', adventure: 'Adventure', encounter_table: 'Encounter Table', fragment: 'Map Fragment' };
+const TYPE_ICONS  = { battlemap: '⚔️', article: '📜', hexmap: '🗺️', faction: '🛡️', item: '💎', creature: '🐉', spell: '✨', adventure: '🧭', encounter_table: '🎲', fragment: '🗺' };
+const EDIT_PATHS  = { battlemap: '/create/battlemap', article: '/create/article', hexmap: '/create/hexmap', faction: '/create/faction', item: '/create/item', creature: '/create/creature', spell: '/create/spell', adventure: '/create/adventure', encounter_table: '/create/encounter', fragment: '/create/fragment' };
 
 const FILTERS = ['All', 'Battlemap', 'Article', 'Hex Map', 'Faction', 'Item', 'Creature', 'Spell'];
-const TYPE_KEYS = { 'All': null, 'Battlemap': 'battlemap', 'Article': 'article', 'Hex Map': 'hexmap', 'Faction': 'faction', 'Item': 'item', 'Creature': 'creature', 'Spell': 'spell' };
+const TYPE_KEYS = { 'All': null, 'Battlemap': 'battlemap', 'Article': 'article', 'Hex Map': 'hexmap', 'Faction': 'faction', 'Item': 'item', 'Creature': 'creature', 'Spell': 'spell', 'Adventure': 'adventure', 'Encounter Table': 'encounter_table', 'Map Fragment': 'fragment' };
 
 function formatDate(iso) {
   if (!iso) return '';

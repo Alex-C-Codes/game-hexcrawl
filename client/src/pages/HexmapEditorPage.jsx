@@ -3,15 +3,16 @@ import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { getByType } from '../lib/storage';
 import './hexmap.css';
 
-const LINK_OPEN_PATHS = { article: '/create/article', battlemap: '/create/battlemap' };
-const LINK_TYPE_LABELS = { article: 'Article', battlemap: 'Battlemap' };
-const LINK_TYPE_BADGES = { article: 'A', battlemap: 'B' };
+const LINK_OPEN_PATHS = { article: '/create/article', battlemap: '/create/battlemap', fragment: '/create/fragment' };
+const LINK_TYPE_LABELS = { article: 'Article', battlemap: 'Battlemap', fragment: 'Map Fragment' };
+const LINK_TYPE_BADGES = { article: 'A', battlemap: 'B', fragment: 'F' };
 
 // Paintable attribute layers — zone-of-influence style overlays. Mirrors the
 // ATTRIBUTE_TYPES registry in hexmap.js; adding a new paintable attribute
 // means adding an entry here too (label + where to send "create a new one").
 const ATTRIBUTE_TYPES = {
-  faction: { label: 'Faction', createPath: '/create/faction' },
+  faction:   { label: 'Faction', createPath: '/create/faction' },
+  encounter: { label: 'Encounter Table', createPath: '/create/encounter' },
 };
 
 // ---- Biomes, grouped by setting — Classic matches db/seeds/geography_pillar/hex_types.json ----
@@ -200,6 +201,7 @@ export default function HexmapEditorPage() {
   const [picking,  setPicking] = useState(false);
   const [articles,   setArticles]   = useState([]);
   const [battlemaps, setBattlemaps] = useState([]);
+  const [fragments,  setFragments]  = useState([]);
   const [links,      setLinks]      = useState([]);
   const [attributeType, setAttributeType] = useState('faction');
   const [selectedHex, setSelectedHex] = useState(null); // hexmap.js's buildHexInfo() result
@@ -216,6 +218,7 @@ export default function HexmapEditorPage() {
     ]);
     setArticles(articleList);
     setBattlemaps(battlemapList);
+    getByType('fragment').then(setFragments).catch(() => {});
     articlesMapRef.current   = new Map(articleList.map(a => [a.id, a]));
     battlemapsMapRef.current = new Map(battlemapList.map(b => [b.id, b]));
     factionsMapRef.current   = new Map(factionList.map(f => [f.id, f]));
@@ -655,6 +658,29 @@ export default function HexmapEditorPage() {
                     >
                       <span className="hx-link-badge hx-link-badge-battlemap">B</span>
                       <span className="hx-link-name" title={b.name}>{b.name}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Available map fragments — found by the party when they reach the hex */}
+              <div className="hx-links-section">
+                <div className="hx-links-label">Drag a map fragment to a hex</div>
+                {fragments.length === 0 ? (
+                  <div className="hx-links-empty">No map fragments yet.<br />Create one under Create → Map Fragment.</div>
+                ) : (
+                  fragments.map(f => (
+                    <div
+                      key={f.id}
+                      className="hx-draggable-article"
+                      draggable
+                      onDragStart={e => {
+                        e.dataTransfer.setData('application/hexmap-link', JSON.stringify({ id: f.id, name: f.name, type: 'fragment' }));
+                        e.dataTransfer.effectAllowed = 'link';
+                      }}
+                    >
+                      <span className="hx-link-badge" style={{ color: '#d08a3a', borderColor: '#d08a3a' }}>F</span>
+                      <span className="hx-link-name" title={f.name}>{f.name}</span>
                     </div>
                   ))
                 )}

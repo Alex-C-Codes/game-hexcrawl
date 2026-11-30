@@ -92,6 +92,7 @@ const TOKEN_TYPES = {
   article:  { label: 'Article',  color: '#c9a84c', shape: 'square'  },
   item:     { label: 'Item',     color: '#4a9ad0', shape: 'diamond' },
   creature: { label: 'Creature', color: '#c05050', shape: 'circle'  },
+  fragment: { label: 'Map Fragment', color: '#d08a3a', shape: 'diamond' },
   // Notes live only on the map: no refId, and they carry their own `text`
   note:     { label: 'Note',     color: '#d8c47a', shape: 'note'    },
 };
@@ -610,10 +611,12 @@ function renderDoorEdge(type, x, y, barColor, jamColor, s) {
 }
 
 function renderDoors(s) {
+  const open = viewSessionSet('openDoors');
   for (const dk of doors) {
     const [type, coords] = dk.split(':');
     const [x, y] = coords.split(',').map(Number);
-    renderDoorEdge(type, x, y, '#d4a44c', '#7a4820', s);
+    if (open?.has(dk)) renderOpenDoorEdge(type, x, y, s);
+    else renderDoorEdge(type, x, y, '#d4a44c', '#7a4820', s);
   }
   if (doorHover && activeTool === 'door') {
     const dk = dKey(doorHover.type, doorHover.x, doorHover.y);
@@ -621,6 +624,32 @@ function renderDoors(s) {
     renderDoorEdge(doorHover.type, doorHover.x, doorHover.y,
       exists ? 'rgba(220,80,60,0.8)' : 'rgba(212,164,76,0.55)',
       exists ? 'rgba(160,50,30,0.6)' : 'rgba(140,90,30,0.45)', s);
+  }
+}
+
+// A door standing open: the frame stays, the leaf swings into the room
+function renderOpenDoorEdge(type, x, y, s) {
+  const barLen = Math.max(6, s * 0.72), jamLen = Math.max(3, s * 0.2), jamThick = Math.max(1.5, s * 0.065);
+  const leaf = Math.max(2, s * 0.09);
+  ctx.lineCap = 'butt';
+  if (type === 'h') {
+    const ly = view.oy + y * s, cx = view.ox + x * s + s / 2;
+    ctx.strokeStyle = '#7a4820'; ctx.lineWidth = jamThick; ctx.beginPath();
+    ctx.moveTo(cx - barLen / 2, ly - jamLen / 2); ctx.lineTo(cx - barLen / 2, ly + jamLen / 2);
+    ctx.moveTo(cx + barLen / 2, ly - jamLen / 2); ctx.lineTo(cx + barLen / 2, ly + jamLen / 2); ctx.stroke();
+    ctx.strokeStyle = '#d4a44c'; ctx.lineWidth = leaf; ctx.beginPath();
+    ctx.moveTo(cx - barLen / 2, ly); ctx.lineTo(cx - barLen / 2, ly + barLen * 0.92); ctx.stroke();
+    ctx.strokeStyle = 'rgba(212,164,76,0.35)'; ctx.lineWidth = 1; ctx.setLineDash([2, 3]); ctx.beginPath();
+    ctx.arc(cx - barLen / 2, ly, barLen * 0.92, 0, Math.PI / 2); ctx.stroke(); ctx.setLineDash([]);
+  } else {
+    const lx = view.ox + x * s, cy = view.oy + y * s + s / 2;
+    ctx.strokeStyle = '#7a4820'; ctx.lineWidth = jamThick; ctx.beginPath();
+    ctx.moveTo(lx - jamLen / 2, cy - barLen / 2); ctx.lineTo(lx + jamLen / 2, cy - barLen / 2);
+    ctx.moveTo(lx - jamLen / 2, cy + barLen / 2); ctx.lineTo(lx + jamLen / 2, cy + barLen / 2); ctx.stroke();
+    ctx.strokeStyle = '#d4a44c'; ctx.lineWidth = leaf; ctx.beginPath();
+    ctx.moveTo(lx, cy - barLen / 2); ctx.lineTo(lx + barLen * 0.92, cy - barLen / 2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(212,164,76,0.35)'; ctx.lineWidth = 1; ctx.setLineDash([2, 3]); ctx.beginPath();
+    ctx.arc(lx, cy - barLen / 2, barLen * 0.92, 0, Math.PI / 2); ctx.stroke(); ctx.setLineDash([]);
   }
 }
 
@@ -658,10 +687,16 @@ function renderSecretDoorEdge(type, x, y, s, alpha) {
 }
 
 function renderSecretDoors(s) {
+  const found = viewSessionSet('found'), open = viewSessionSet('openDoors');
   for (const dk of secretDoors) {
     const [type, coords] = dk.split(':');
     const [x, y] = coords.split(',').map(Number);
-    renderSecretDoorEdge(type, x, y, s, 1);
+    if (found?.has(dk)) {
+      // Discovered: drawn as a door, with a green dot so the DM knows it was secret
+      if (open?.has(dk)) renderOpenDoorEdge(type, x, y, s); else renderDoorEdge(type, x, y, '#d4a44c', '#7a4820', s);
+      const mx = view.ox + (type === 'h' ? x * s + s / 2 : x * s), my = view.oy + (type === 'h' ? y * s : y * s + s / 2);
+      ctx.fillStyle = '#5ab060'; ctx.beginPath(); ctx.arc(mx, my, Math.max(2, s * 0.07), 0, Math.PI * 2); ctx.fill();
+    } else renderSecretDoorEdge(type, x, y, s, 1);
   }
   if (doorHover && activeTool === 'secret') {
     const dk = dKey(doorHover.type, doorHover.x, doorHover.y);
@@ -4589,6 +4624,7 @@ function render() {
   renderMarkers(s);
   renderTextboxes(s);
   renderTokens(s);
+  if (viewSession) renderViewSession(s);
   positionTextEditor();
 
   // Rect preview
@@ -5518,6 +5554,7 @@ function buildPalette() {
 async function init() {
   canvas = document.getElementById('editor-canvas');
   ctx = canvas.getContext('2d');
+  if (window.__editorView) return initView();
 
   const wrap = document.getElementById('canvas-wrap');
   function resizeCanvas() { canvas.width = wrap.clientWidth; canvas.height = wrap.clientHeight; scheduleRender(); }
@@ -5589,6 +5626,169 @@ async function init() {
   const fileInput = document.getElementById('file-input');
   document.getElementById('btn-load').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', e => { if (e.target.files[0]) { importMap(e.target.files[0]); fileInput.value = ''; } });
+}
+
+// ── View mode ──────────────────────────────────────────────────────────────────
+// Session overlay (set by the play session): per-layer revealed squares, open
+// doors and discovered secret doors, the party's position, and whether this is
+// the players' view (unrevealed squares blanked out instead of dimmed).
+let viewSession = null;
+function viewSessionSet(name) {
+  if (!viewSession) return null;
+  const id = levels[currentLevelIdx]?.id;
+  return viewSession.sets[name]?.get(id) || null;
+}
+
+function renderViewSession(s) {
+  const revealed = viewSessionSet('revealed') || new Set();
+  const x0 = Math.floor(-view.ox / s) - 1, x1 = Math.ceil((canvas.width - view.ox) / s) + 1;
+  const y0 = Math.floor(-view.oy / s) - 1, y1 = Math.ceil((canvas.height - view.oy) / s) + 1;
+  if (!viewSession.player) {
+    // DM: dim the squares the party hasn't seen
+    ctx.fillStyle = 'rgba(4,3,2,0.62)';
+    ctx.beginPath();
+    for (const k of grid.keys()) {
+      if (revealed.has(k)) continue;
+      const [x, y] = k.split(',').map(Number);
+      if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+      ctx.rect(view.ox + x * s, view.oy + y * s, s, s);
+    }
+    ctx.fill();
+  } else {
+    // Players: everything is dark except revealed squares and the wall band around them
+    // The wall band around seen rooms shows too, except where it would outline
+    // an unseen room next door
+    const visible = new Set(revealed);
+    const nearUnseen = (x, y) => {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nk = key(x + dx, y + dy);
+        if (grid.has(nk) && !revealed.has(nk)) return true;
+      }
+      return false;
+    };
+    for (const k of revealed) {
+      const [x, y] = k.split(',').map(Number);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nk = key(x + dx, y + dy);
+        if (!grid.has(nk) && !nearUnseen(x + dx, y + dy)) visible.add(nk);
+      }
+    }
+    ctx.fillStyle = '#0c0b0a';
+    ctx.beginPath();
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (!visible.has(key(x, y))) ctx.rect(view.ox + x * s - 0.5, view.oy + y * s - 0.5, s + 1, s + 1);
+    }
+    ctx.fill();
+    // Walls, doors and windows on the edge of what's visible were half covered: draw them again
+    const touches = (type, x, y) => type === 'h'
+      ? visible.has(key(x, y - 1)) || visible.has(key(x, y))
+      : visible.has(key(x - 1, y)) || visible.has(key(x, y));
+    const parse = k => { const [type, c] = k.split(':'); const [x, y] = c.split(',').map(Number); return { type, x, y }; };
+    ctx.strokeStyle = wallColor(); ctx.lineWidth = wallWidth(s); ctx.lineCap = 'square';
+    ctx.beginPath();
+    for (const wk of collectWallEdges()) {
+      const e = parse(wk);
+      if (!touches(e.type, e.x, e.y)) continue;
+      const px = view.ox + e.x * s, py = view.oy + e.y * s;
+      if (e.type === 'h') { ctx.moveTo(px, py); ctx.lineTo(px + s, py); } else { ctx.moveTo(px, py); ctx.lineTo(px, py + s); }
+    }
+    ctx.stroke(); ctx.lineCap = 'butt';
+    const open = viewSessionSet('openDoors');
+    for (const dk of doors) { const e = parse(dk); if (!touches(e.type, e.x, e.y)) continue;
+      if (open?.has(dk)) renderOpenDoorEdge(e.type, e.x, e.y, s); else renderDoorEdge(e.type, e.x, e.y, '#d4a44c', '#7a4820', s); }
+    for (const wk of windows) { const e = parse(wk); if (touches(e.type, e.x, e.y)) renderWindowEdge(e.type, e.x, e.y, s); }
+  }
+  // The party
+  const p = viewSession.party;
+  if (p && p.levelId === levels[currentLevelIdx]?.id) {
+    const cx = view.ox + (p.x + 0.5) * s, cy = view.oy + (p.y + 0.5) * s, R = Math.max(6, s * 0.36);
+    ctx.save();
+    const g = ctx.createRadialGradient(cx, cy, R * 0.5, cx, cy, R * 1.8);
+    g.addColorStop(0, 'rgba(255,220,120,0.35)'); g.addColorStop(1, 'rgba(255,220,120,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R * 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fillStyle = 'rgba(18,14,8,0.92)'; ctx.fill();
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(2, R * 0.18); ctx.stroke();
+    ctx.strokeStyle = '#e8dcc0'; ctx.lineWidth = Math.max(1, R * 0.1); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx - R * 0.25, cy + R * 0.5); ctx.lineTo(cx - R * 0.25, cy - R * 0.55); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - R * 0.25, cy - R * 0.55); ctx.lineTo(cx + R * 0.5, cy - R * 0.33); ctx.lineTo(cx - R * 0.25, cy - R * 0.1); ctx.closePath();
+    ctx.fillStyle = '#ffd24a'; ctx.fill();
+    ctx.restore();
+  }
+}
+
+// Used by dungeon-view.html: shows a dungeon read-only (drag to pan, wheel to
+// zoom, switch layers). The page hands data in with editorViewLoad(data).
+function initView() {
+  const wrap = document.getElementById('canvas-wrap');
+  function resizeCanvas() { canvas.width = wrap.clientWidth; canvas.height = wrap.clientHeight; scheduleRender(); }
+  new ResizeObserver(resizeCanvas).observe(wrap);
+  resizeCanvas();
+  activeTool = 'view';
+  mouse.onCanvas = false;
+
+  let drag = null;
+  canvas.addEventListener('mousedown', e => {
+    drag = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy, button: e.button };
+    canvas.style.cursor = 'grabbing';
+  });
+  // A click (not a drag) reports the square and any door/wall edge under the cursor
+  window.addEventListener('mouseup', e => {
+    if (!drag || drag.button !== 0 || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) >= 5) return;
+    const r = canvas.getBoundingClientRect(), cx = e.clientX - r.left, cy = e.clientY - r.top;
+    const t = toTile(cx, cy), edge = edgeFromCanvas(cx, cy);
+    let edgeInfo = null;
+    if (edge) {
+      const k = dKey(edge.type, edge.x, edge.y);
+      const kind = doors.has(k) ? 'door' : secretDoors.has(k) ? 'secret' : windows.has(k) ? 'window' : null;
+      if (kind) edgeInfo = { key: k, kind };
+    }
+    window.__editorOnViewClick?.({ x: t.x, y: t.y, floor: grid.has(key(t.x, t.y)), edge: edgeInfo, levelId: levels[currentLevelIdx]?.id, levelIdx: currentLevelIdx });
+  });
+  window.addEventListener('mousemove', e => {
+    if (!drag) return;
+    view.ox = drag.ox + (e.clientX - drag.x);
+    view.oy = drag.oy + (e.clientY - drag.y);
+    scheduleRender();
+  });
+  window.addEventListener('mouseup', () => { drag = null; canvas.style.cursor = 'grab'; });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.style.cursor = 'grab';
+
+  window.editorViewLoad = function (data, opts = {}) {
+    const d = data || {};
+    const keep = opts.keepView ? { ox: view.ox, oy: view.oy, scale: view.scale, level: levels[currentLevelIdx]?.id } : null;
+    mapName = d.name || 'Dungeon';
+    setWallStyle({ ...WALL_STYLE_DEFAULTS, ...(d.wallStyle || {}) }, { notify: false });
+    if (Array.isArray(d.levels) && d.levels.length) applyLoadedLevels(d.levels.map(recordToLevel), d.activeLevel ?? 0);
+    else applyLoadedLevels([legacyToLevel(d)], 0);
+    activeTool = 'view';
+    const want = keep?.level ?? opts.levelId;
+    const li = want ? levels.findIndex(l => l.id === want) : -1;
+    if (li >= 0 && li !== currentLevelIdx) switchLevel(li);
+    resizeCanvas();
+    if (keep) { view.ox = keep.ox; view.oy = keep.oy; view.scale = keep.scale; } else fitView();
+    scheduleRender();
+  };
+  window.editorViewSwitchLevel = function (idx) {
+    if (idx === currentLevelIdx || !levels[idx]) return;
+    switchLevel(idx);
+    fitView(); scheduleRender();
+  };
+  window.editorFit = () => { fitView(); scheduleRender(); };
+  window.editorViewSetSession = function (o) {
+    const toMap = obj => new Map(Object.entries(obj || {}).map(([id, keys]) => [id, new Set(keys)]));
+    viewSession = o ? { player: !!o.player, party: o.party || null,
+      sets: { revealed: toMap(o.revealed), openDoors: toMap(o.openDoors), found: toMap(o.found) } } : null;
+    scheduleRender();
+  };
+  window.editorViewCenterOn = function (x, y, minScale) {
+    if (minScale && view.scale < minScale) view.scale = minScale;
+    const s = tileS();
+    view.ox = canvas.width / 2 - (x + 0.5) * s; view.oy = canvas.height / 2 - (y + 0.5) * s;
+    scheduleRender();
+  };
+  window.__editorOnViewReady?.();
 }
 
 // ── Exposed API (called from React) ───────────────────────────────────────────

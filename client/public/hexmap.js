@@ -106,6 +106,7 @@
   const LINK_TYPES = {
     article:   { badge: 'A', color: '#c9a84c' },
     battlemap: { badge: 'B', color: '#b05a4a' },
+    fragment:  { badge: 'F', color: '#d08a3a' },
   };
 
   // ── Paintable attribute layers — zone-of-influence style overlays ────────
@@ -113,7 +114,8 @@
   // pulled from (fetched live via window.hxStorage). Adding a new paintable
   // attribute later is just adding another entry here.
   const ATTRIBUTE_TYPES = {
-    faction: { label: 'Faction', sourceType: 'faction' },
+    faction:   { label: 'Faction', sourceType: 'faction' },
+    encounter: { label: 'Encounter Table', sourceType: 'encounter_table' },
   };
 
   // ── Biome mechanics — mirrors db/seeds/geography_pillar/hex_types.json for
@@ -1162,6 +1164,14 @@
   let pickCenterCb = null;
 
   let canvas, ctx, wrap;
+
+  // React can start this script twice (StrictMode mounts pages twice in dev);
+  // only the most recently started copy may react to input or draw.
+  const instanceToken = {};
+  function stale() { return window.__hexmapActiveInstance !== instanceToken; }
+  function isTypingTarget(t) {
+    return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+  }
   let rafId = null;
 
   // ── Undo / redo (per layer) ─────────────────────────────────────────────────
@@ -1360,6 +1370,8 @@
       const { x: ix, y: iy, r } = positions[i];
       const def = LINK_TYPES[link.type] || LINK_TYPES.article;
       ctx.save();
+      // In a session, content the players haven't discovered yet is drawn faded for the DM
+      if (viewFog && !viewFog.player && viewFog.dimLinks?.has(link.id)) ctx.globalAlpha = 0.35;
       ctx.beginPath(); ctx.arc(ix, iy, r, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(8,6,4,0.92)'; ctx.fill();
       ctx.strokeStyle = def.color; ctx.lineWidth = Math.max(1.2, r * 0.25); ctx.stroke();
@@ -1372,7 +1384,7 @@
   }
 
   function render() {
-    if (!canvas || !ctx) return;
+    if (!canvas || !ctx || stale()) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = '#080706';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1435,15 +1447,33 @@
       drawRoute({ type: currentRouteType, points: pendingRoutePoints }, size, cxOff, cyOff);
     }
 
+    if (viewMode) drawFog(size, cxOff, cyOff, margin);
+
     // Draw content-link badges on linked hexes
     for (const [k, links] of L().hexLinks) {
       if (!links.length) continue;
+      if (viewFog?.player && isFogged(k)) continue;
+      if (viewFog?.player && viewFog.allowLinks) {
+        const shown = links.filter(l => viewFog.allowLinks.has(l.id));
+        if (!shown.length) continue;
+        const [q, r] = k.split(',').map(Number);
+        const { x, y } = hexToPixel(q, r, size);
+        drawLinkIndicators(x + cxOff, y + cyOff, size, shown);
+        continue;
+      }
       const [q, r] = k.split(',').map(Number);
       const { x, y } = hexToPixel(q, r, size);
       const sx = x + cxOff, sy = y + cyOff;
       if (sx < -margin || sx > canvas.width  + margin) continue;
       if (sy < -margin || sy > canvas.height + margin) continue;
       drawLinkIndicators(sx, sy, size, links);
+    }
+
+    if (viewMode) {
+      drawViewMarker(size, cxOff, cyOff);
+      drawPath(size, cxOff, cyOff);
+      drawPins(size, cxOff, cyOff);
+      drawParty(size, cxOff, cyOff);
     }
 
     if (hoverHex) {
@@ -1472,6 +1502,136 @@
   }
 
   let hoverHex = null;
+
+  // ── View mode ─────────────────────────────────────────────────────────────
+  // Set window.__hexmapView = { data, onHexClick(info), onReady() } before the
+  // script loads to show a map read-only: drag to pan, wheel to zoom, click a
+  // hex to report it. Nothing can be painted and nothing is saved.
+  let viewMode = null;
+  let viewMarker = null;    // { layerId, q, r } — e.g. the party's starting hex
+  let viewClickStart = null;
+  let viewFog   = null;     // { sets: Map(layerId → Set of "q,r"), player: bool }
+  let viewParty = null;     // { layerId, q, r, mode }
+  let viewPath  = null;     // { layerId, points: [{q,r}] } — the planned route
+  let viewPins  = [];       // quest markers: [{ id, layerId, q, r, label, color }]
+
+  // Quest markers: drawn above the fog, so players can head for places they haven't seen yet
+  function drawPins(size, cxOff, cyOff) {
+    for (const p of viewPins) {
+      if (p.layerId !== L().id) continue;
+      const { x, y } = hexToPixel(p.q, p.r, size);
+      const sx = x + cxOff, sy = y + cyOff, col = p.color || '#e05a4a';
+      const R = Math.max(5, size * 0.26), tipY = sy + size * 0.05, headY = tipY - R * 2.2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath(); ctx.ellipse(sx, tipY, R * 0.6, R * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(sx, tipY);
+      ctx.bezierCurveTo(sx - R * 0.5, headY + R * 1.1, sx - R, headY + R * 0.5, sx - R, headY);
+      ctx.arc(sx, headY, R, Math.PI, 0);
+      ctx.bezierCurveTo(sx + R, headY + R * 0.5, sx + R * 0.5, headY + R * 1.1, sx, tipY);
+      ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = 'rgba(20,10,5,0.85)'; ctx.lineWidth = Math.max(1, R * 0.14); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sx, headY, R * 0.4, 0, Math.PI * 2); ctx.fillStyle = '#fff6e0'; ctx.fill();
+      if (p.label) {
+        const fs = Math.max(9, Math.min(15, size * 0.32));
+        ctx.font = `${fs}px Georgia, serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        const w = ctx.measureText(p.label).width + 10, ly = tipY + 3;
+        ctx.fillStyle = 'rgba(10,8,6,0.85)'; ctx.fillRect(sx - w / 2, ly, w, fs + 6);
+        ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(sx - w / 2, ly, w, fs + 6);
+        ctx.fillStyle = '#f0e8d8'; ctx.fillText(p.label, sx, ly + 3);
+      }
+      ctx.restore();
+    }
+  }
+
+  function isFogged(k) {
+    if (!viewFog) return false;
+    const set = viewFog.sets.get(L().id);
+    return !set || !set.has(k);
+  }
+
+  // Unexplored hexes: dimmed for the DM, blanked out in player view
+  function drawFog(size, cxOff, cyOff, margin) {
+    if (!viewFog) return;
+    ctx.save();
+    for (const k of L().grid.keys()) {
+      if (!isFogged(k)) continue;
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = hexToPixel(q, r, size);
+      const sx = x + cxOff, sy = y + cyOff;
+      if (sx < -margin || sx > canvas.width + margin || sy < -margin || sy > canvas.height + margin) continue;
+      if (viewFog.player) {
+        traceHexPath(sx, sy, size + 0.6);
+        ctx.fillStyle = '#080706'; ctx.fill();
+        traceHexPath(sx, sy, size);
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 0.8; ctx.stroke();
+      } else {
+        traceHexPath(sx, sy, size - 0.5);
+        ctx.fillStyle = 'rgba(6,5,4,0.6)'; ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  const PARTY_COLORS = { foot: '#ffd24a', mounted: '#f0a040', ship: '#6ab0e8', airship: '#b8d8ff' };
+  function drawParty(size, cxOff, cyOff) {
+    if (!viewParty || viewParty.layerId !== L().id) return;
+    const { x, y } = hexToPixel(viewParty.q, viewParty.r, size);
+    const sx = x + cxOff, sy = y + cyOff, col = PARTY_COLORS[viewParty.mode] || PARTY_COLORS.foot;
+    const R = Math.max(7, size * 0.42);
+    ctx.save();
+    const glow = ctx.createRadialGradient(sx, sy, R * 0.6, sx, sy, R * 1.7);
+    glow.addColorStop(0, 'rgba(255,220,120,0.35)'); glow.addColorStop(1, 'rgba(255,220,120,0)');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(sx, sy, R * 1.7, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sx, sy, R, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(18,14,8,0.92)'; ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, R * 0.18); ctx.stroke();
+    // A pennant on a pole
+    const h = R * 1.1;
+    ctx.strokeStyle = '#e8dcc0'; ctx.lineWidth = Math.max(1, R * 0.1); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(sx - R * 0.25, sy + h * 0.45); ctx.lineTo(sx - R * 0.25, sy - h * 0.5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx - R * 0.25, sy - h * 0.5); ctx.lineTo(sx + R * 0.5, sy - h * 0.3); ctx.lineTo(sx - R * 0.25, sy - h * 0.08); ctx.closePath();
+    ctx.fillStyle = col; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPath(size, cxOff, cyOff) {
+    if (!viewPath || viewPath.layerId !== L().id || !viewPath.points?.length) return;
+    const pts = viewPath.points.map(p => { const { x, y } = hexToPixel(p.q, p.r, size); return [x + cxOff, y + cyOff]; });
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = Math.max(3, size * 0.14);
+    ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(1.5, size * 0.07); ctx.setLineDash([size * 0.2, size * 0.16]);
+    ctx.stroke(); ctx.setLineDash([]);
+    const [ex, ey] = pts[pts.length - 1];
+    const last = viewPath.points[viewPath.points.length - 1];
+    traceHexPath(ex, ey, size - 2);
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(1.5, size * 0.08); ctx.stroke();
+    ctx.restore();
+    return last;
+  }
+
+  function drawViewMarker(size, cxOff, cyOff) {
+    if (!viewMarker || viewMarker.layerId !== L().id) return;
+    const { x, y } = hexToPixel(viewMarker.q, viewMarker.r, size);
+    const sx = x + cxOff, sy = y + cyOff;
+    ctx.save();
+    traceHexPath(sx, sy, size - 1.5);
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(2, size * 0.12); ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx, sy, Math.max(4, size * 0.28), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(20,14,6,0.85)'; ctx.fill();
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(1.5, size * 0.07); ctx.stroke();
+    const R = Math.max(3, size * 0.19);
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? R * 0.45 : R;
+      i ? ctx.lineTo(sx + Math.cos(a) * rr, sy + Math.sin(a) * rr) : ctx.moveTo(sx + Math.cos(a) * rr, sy + Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fillStyle = '#ffd24a'; ctx.fill();
+    ctx.restore();
+  }
 
   // ── Fit view to grid bounds ───────────────────────────────────────────────
   function fitView() {
@@ -1709,6 +1869,14 @@
       if (!item) return;
       const nameEl = document.getElementById('hx-input-name');
       if (nameEl) nameEl.value = item.name || 'Untitled Hex Map';
+      applyMapData(item.data);
+    } catch (e) { console.error('hexmap load error', e); }
+  }
+
+  // Builds the layers from saved map data (also used by view mode)
+  function applyMapData(data) {
+    const item = { data };
+    {
       if (item.data?.routeColors) {
         routeTypeColors = { ...routeTypeColors, ...item.data.routeColors };
       }
@@ -1733,7 +1901,7 @@
         scheduleRender();
       }
       notifyLayersChanged();
-    } catch (e) { console.error('hexmap load error', e); }
+    }
   }
 
   // ── Toast ─────────────────────────────────────────────────────────────────
@@ -1930,6 +2098,7 @@
   }
 
   function updateCursor() {
+    if (viewMode) { canvas.style.cursor = isPanning ? 'grabbing' : 'pointer'; return; }
     if (pickCenterCb)                         { canvas.style.cursor = 'cell';       return; }
     if (isPanning)                            { canvas.style.cursor = 'grabbing';   return; }
     if (spaceDown || currentTool === 'pan')   { canvas.style.cursor = 'grab';       return; }
@@ -1945,6 +2114,7 @@
   let dragTargetHex = null;
 
   function onDragOver(e) {
+    if (stale()) return;
     const types = Array.from(e.dataTransfer.types);
     if (!types.includes('application/hexmap-link')) return;
     e.preventDefault();
@@ -1966,6 +2136,7 @@
   }
 
   function onDrop(e) {
+    if (stale()) return;
     e.preventDefault();
     const raw = e.dataTransfer.getData('application/hexmap-link');
     // The drop event's own position is accurate in Chrome/Safari and should
@@ -2036,6 +2207,15 @@
   }
 
   function onMouseDown(e) {
+    if (stale()) return;
+    if (viewMode) {
+      isPanning = true;
+      panStart  = { x: e.clientX, y: e.clientY, ox, oy };
+      viewClickStart = e.button === 0 ? { x: e.clientX, y: e.clientY, e } : null;
+      window.addEventListener('mousemove', onPanMove);
+      updateCursor();
+      return;
+    }
     // Middle-click, right-click, or pan-tool left-click → click-drag pan
     if (e.button === 1 || e.button === 2 ||
         (e.button === 0 && currentTool === 'pan')) {
@@ -2101,6 +2281,7 @@
   }
 
   function onMouseMove(e) {
+    if (stale()) return;
     if (isPanning) return; // handled globally by onPanMove
     const { q, r } = hexFromEvent(e);
     // Notify React when the hovered hex changes (for the link hover card)
@@ -2120,7 +2301,17 @@
     scheduleRender();
   }
 
-  function onMouseUp() {
+  function onMouseUp(e) {
+    if (stale()) return;
+    if (viewMode && viewClickStart && e) {
+      const moved = Math.hypot(e.clientX - viewClickStart.x, e.clientY - viewClickStart.y);
+      if (moved < 5) {
+        const { q, r } = hexFromEvent(viewClickStart.e);
+        const info = buildHexInfo(q, r);
+        viewMode.onHexClick?.({ ...info, layerId: L().id, layerName: L().name, hasTile: L().grid.has(key(q, r)) });
+      }
+    }
+    viewClickStart = null;
     if (isPainting && pendingSnapshot) {
       pushUndo(pendingSnapshot);
       pendingSnapshot = null;
@@ -2149,6 +2340,7 @@
   }
 
   function onWheel(e) {
+    if (stale()) return;
     e.preventDefault();
     const rect   = canvas.getBoundingClientRect();
     const mx     = e.clientX - rect.left - canvas.width  / 2;
@@ -2163,8 +2355,9 @@
 
   function onKeyDown(e) {
     // Space pan: handle before the input guard so it works regardless of focus
+    if (stale()) return;
     if (e.key === ' ') {
-      if (e.target.tagName !== 'INPUT') {
+      if (!isTypingTarget(e.target)) {
         e.preventDefault();
         if (!spaceDown) {
           spaceDown = true;
@@ -2192,6 +2385,7 @@
   }
 
   function onKeyUp(e) {
+    if (stale()) return;
     if (e.key === ' ') {
       spaceDown = false;
       spacePanLast = null;
@@ -2201,22 +2395,52 @@
     }
   }
 
+  function exposeViewApi() {
+    window.hexmapGetLayers = () => layers.map(l => ({ id: l.id, name: l.name, hexCount: l.grid.size }));
+    window.hexmapGetActiveLayerIndex = () => currentLayerIdx;
+    window.hexmapSwitchLayer = (idx) => { if (layers[idx]) { currentLayerIdx = idx; notifyLayersChanged(); scheduleRender(); } };
+    window.hexmapFit = fitView;
+    window.hexmapViewSetMarker = (m) => { viewMarker = m ? { ...m } : null; scheduleRender(); };
+    window.hexmapViewSetFog = (fog) => {
+      viewFog = fog ? { player: !!fog.player, allowLinks: fog.allowLinks ? new Set(fog.allowLinks) : null,
+        dimLinks: fog.dimLinks ? new Set(fog.dimLinks) : null, sets: new Map(Object.entries(fog.explored || {}).map(([id, keys]) => [id, new Set(keys)])) } : null;
+      scheduleRender();
+    };
+    window.hexmapViewSetPins  = (pins) => { viewPins = (pins || []).map(p => ({ ...p })); scheduleRender(); };
+    window.hexmapViewSetParty = (p) => { viewParty = p ? { ...p } : null; scheduleRender(); };
+    window.hexmapViewSetPath  = (p) => { viewPath = p ? { layerId: p.layerId, points: p.points.map(x => ({ ...x })) } : null; scheduleRender(); };
+    window.hexmapViewCenterOn = (q, r, minScale) => {
+      if (minScale && scale < minScale) scale = minScale;
+      const { x, y } = hexToPixel(q, r, HEX_SIZE * scale);
+      ox = -x; oy = -y; scheduleRender();
+    };
+  }
+
   // ── Init ──────────────────────────────────────────────────────────────────
   async function init() {
     canvas = document.getElementById('hx-canvas');
     wrap   = document.getElementById('hx-canvas-wrap');
     if (!canvas || !wrap) return;
+    window.__hexmapActiveInstance = instanceToken;
     ctx = canvas.getContext('2d');
 
-    const incomingId = window.__hexmapContentId || null;
+    viewMode = window.__hexmapView || null;
+    const incomingId = viewMode ? null : (window.__hexmapContentId || null);
     currentContentId = incomingId;
-    if (incomingId) {
+    if (viewMode) {
+      if (viewMode.data) applyMapData(viewMode.data);
+      const want = viewMode.layerId && layers.findIndex(l => l.id === viewMode.layerId);
+      if (want >= 0) currentLayerIdx = want;
+      notifyLayersChanged();
+    } else if (incomingId) {
       await loadContent(incomingId);
     } else {
       // Brand-new map: seed the active (Realm) layer with the 7-hex flower
       [[0,0],[1,0],[-1,0],[0,-1],[-1,-1],[0,1],[-1,1]]
         .forEach(([q, r]) => L().grid.set(key(q, r), 'plains'));
     }
+    // A newer copy of this script started while the map was loading: stand down
+    if (stale()) return;
     notifyLayersChanged();
 
     const ro = new ResizeObserver(resizeCanvas);
@@ -2229,6 +2453,25 @@
     canvas.addEventListener('mouseleave',  () => { hoverHex = null; window.__hexmapOnHexHover?.(null, null, null); scheduleRender(); });
     canvas.addEventListener('contextmenu', e => e.preventDefault());
     canvas.addEventListener('wheel',       onWheel, { passive: false });
+    if (viewMode) {
+      window.addEventListener('mouseup', onMouseUp);
+      updateCursor();
+      exposeViewApi();
+      window.cleanupHexmap = function () {
+        window.removeEventListener('mouseup',   onMouseUp);
+        window.removeEventListener('mousemove', onPanMove);
+        ro.disconnect();
+        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        for (const k of ['hexmapGetLayers', 'hexmapGetActiveLayerIndex', 'hexmapSwitchLayer', 'hexmapFit',
+                         'hexmapViewSetMarker', 'hexmapViewCenterOn', 'hexmapViewSetFog', 'hexmapViewSetParty',
+                         'hexmapViewSetPath', 'hexmapViewSetPins', 'cleanupHexmap']) window[k] = null;
+        window.__hexmapOnLayersChanged = null;
+        window.__hexmapOnHexHover = null;
+        viewMode = null;
+      };
+      viewMode.onReady?.();
+      return;
+    }
     canvas.addEventListener('dragover',    onDragOver);
     canvas.addEventListener('dragleave',   onDragLeave);
     canvas.addEventListener('drop',        onDrop);
@@ -2391,6 +2634,10 @@
       window.hexmapToggleGhostBelow  = null;
       window.hexmapEnterAttributeMode = null;
       window.hexmapExitAttributeMode  = null;
+      window.hexmapFit               = null;
+      window.hexmapViewSetMarker     = null;
+      window.hexmapViewCenterOn      = null;
+      viewMode = null;
       window.__hexmapOnHexHover      = null;
       window.__hexmapOnHexSelect     = null;
     };

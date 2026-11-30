@@ -28,7 +28,8 @@ export default function Navbar() {
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         {NAV_LINKS.map(({ to, label }) => {
-          const active = pathname === to || (to !== '/' && pathname.startsWith(to));
+          const active = pathname === to || (to !== '/' && pathname.startsWith(to))
+            || (to === '/' && (pathname.startsWith('/play') || pathname.startsWith('/a/')));
           return (
             <Link key={to} to={to} style={{
               color: active ? '#c9a84c' : '#6a6050',

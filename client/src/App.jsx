@@ -12,6 +12,12 @@ import LoginPage              from './pages/LoginPage';
 import ResetPasswordPage      from './pages/ResetPasswordPage';
 import FactionPage            from './pages/FactionPage';
 import EntryEditorPage        from './pages/EntryEditorPage';
+import AdventurePage          from './pages/AdventurePage';
+import AdventureViewPage      from './pages/AdventureViewPage';
+import PlayAdventuresPage     from './pages/PlayAdventuresPage';
+import SessionPage            from './pages/SessionPage';
+import EncounterTablePage     from './pages/EncounterTablePage';
+import FragmentPage           from './pages/FragmentPage';
 import Navbar                 from './components/NavBar';
 import ProtectedRoute         from './components/ProtectedRoute';
 import { AuthProvider }       from './lib/AuthContext';
@@ -35,6 +41,7 @@ export default function App() {
             <Route path="/hexmap"                    element={<HexmapPage />} />
             <Route path="/login"                     element={<LoginPage />} />
             <Route path="/reset-password"            element={<ResetPasswordPage />} />
+            <Route path="/a/:id"                     element={<AdventureViewPage />} />
 
             <Route element={<ProtectedRoute />}>
               <Route path="/article"                   element={<ArticlePage />} />
@@ -48,7 +55,12 @@ export default function App() {
               <Route path="/create/creature"           element={<EntryEditorPage key="creature" kind="creature" />} />
               <Route path="/create/item"               element={<EntryEditorPage key="item" kind="item" />} />
               <Route path="/create/spell"              element={<EntryEditorPage key="spell" kind="spell" />} />
-              <Route path="/library"                   element={<LibraryPage />} />
+              <Route path="/create/adventure"          element={<AdventurePage />} />
+              <Route path="/create/encounter"          element={<EncounterTablePage />} />
+              <Route path="/create/fragment"           element={<FragmentPage />} />
+              <Route path="/play"                      element={<PlayAdventuresPage />} />
+              <Route path="/play/session/:id"          element={<SessionPage />} />
+              <Route path="/library"                  element={<LibraryPage />} />
             </Route>
           </Route>
         </Routes>

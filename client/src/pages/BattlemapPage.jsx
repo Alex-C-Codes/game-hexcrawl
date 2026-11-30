@@ -10,10 +10,11 @@ const CONTENT_TYPES = [
   { type: 'creature', label: 'Creatures', single: 'creature', canCreate: true },
   { type: 'item',     label: 'Items',     single: 'item',     canCreate: true },
   { type: 'article',  label: 'Articles',  single: 'article',  canCreate: false },
+  { type: 'fragment', label: 'Map Fragments', single: 'map fragment', canCreate: false },
 ];
 // Light colours for dark/clear boxes, plus a dark ink for parchment
 const TEXT_COLORS = ['#e8e0d0', '#c9a84c', '#c05050', '#4a80d0', '#50a850', '#2a2218'];
-const CONTENT_OPEN_PATHS ={ article: '/create/article', creature: '/create/creature', item: '/create/item' };
+const CONTENT_OPEN_PATHS ={ article: '/create/article', creature: '/create/creature', item: '/create/item', fragment: '/create/fragment' };
 
 export default function EditorPage() {
   const [searchParams] = useSearchParams();
