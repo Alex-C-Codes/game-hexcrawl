@@ -178,3 +178,12 @@ for each row execute function public.set_updated_at();
 alter table public.library_items drop constraint if exists library_items_type_check;
 alter table public.library_items add constraint library_items_type_check
   check (type in ('hexmap','battlemap','voxel3d','article','settlement','faction','item','creature','spell','adventure','fragment','encounter_table'));
+
+-- =============================================================
+--  Migration: documents (campaign books, dungeon keys, lore) and
+--  locations (settlements and other places, used in a later stage).
+--  Includes every earlier type.
+-- =============================================================
+alter table public.library_items drop constraint if exists library_items_type_check;
+alter table public.library_items add constraint library_items_type_check
+  check (type in ('hexmap','battlemap','voxel3d','article','settlement','faction','item','creature','spell','adventure','fragment','encounter_table','document','location'));

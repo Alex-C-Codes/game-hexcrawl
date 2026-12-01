@@ -32,6 +32,13 @@ const TYPES = [
     desc: 'Chart the wilds. Place biomes, settlements, dungeons, and points of interest across your world.',
   },
   {
+    key: 'document',
+    title: 'Document',
+    icon: '📖',
+    href: '/create/document',
+    desc: 'Write campaign books, one-shots and lore like a Google Doc, with @-links to creatures, items, spells and dungeons that pop up as you read.',
+  },
+  {
     key: 'adventure',
     title: 'Adventure',
     icon: '🧭',

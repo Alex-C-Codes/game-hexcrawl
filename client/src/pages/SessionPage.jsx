@@ -6,6 +6,9 @@ import RationsWidget from '../components/RationsWidget';
 import { applyFragment, fragmentsAtHex, fragmentsNearSquare, fragmentPlacements } from '../lib/fragments';
 import { hexKey, hexesWithin, stripDungeon } from '../lib/adventure';
 import { roomAt, findEntry, playerDungeonData, dungeonState, toggleKey, addKeys } from '../lib/dungeon';
+import { dungeonKeys } from '../lib/docs';
+import { docSections, dungeonMarkers } from '../lib/docExtensions';
+import DocView from '../components/DocView';
 import { sanitizeHtml } from '../lib/sanitizeHtml';
 import { BIOME_LABEL } from '../lib/biomes';
 import { FREQUENCIES, DEFAULT_RULE, chanceText, checkTimes, rollChance, rollOnTable, tableForHex, sourceLabel } from '../lib/encounters';
@@ -89,6 +92,16 @@ export default function SessionPage() {
         : e.message }));
     return () => { live = false; clearInterval(timerRef.current); };
   }, [id]);
+
+  // Dungeon keys are read live from your library, so edits show up straight away
+  const [keys, setKeys] = useState({});
+  const [keyPick, setKeyPick] = useState(null);   // a key entry chosen by hand, else the party's room
+  useEffect(() => {
+    const load = () => dungeonKeys().then(setKeys).catch(() => {});
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
 
   // Pick up a Republish without reopening the session: check when the tab
   // regains focus and every minute. Only the adventure is swapped; the
@@ -538,6 +551,7 @@ export default function SessionPage() {
     revealed: dState.revealed, openDoors: dState.openDoors, found: dState.found,
   }), [inDungeon, playerView, state?.dungeons?.[inDungeon?.id]]); // eslint-disable-line react-hooks/exhaustive-deps
   const dungeonLevelsSeen = dState ? Object.keys(dState.revealed).filter(k => dState.revealed[k]?.length) : [];
+  useEffect(() => { setKeyPick(null); }, [inDungeon?.id, inDungeon?.levelId, inDungeon?.x, inDungeon?.y]);
 
   // ── Render ──
   if (loaded.loading) return <div className="adv-root"><div className="adv-centered adv-muted">Loading session…</div></div>;
@@ -735,6 +749,49 @@ export default function SessionPage() {
             </div>
 
             <button className="adv-btn primary" onClick={() => setPlayerView(true)}>Show player view (V)</button>
+
+            {inDungeon && (() => {
+              const keyDoc = keys[inDungeon.id];
+              const sections = keyDoc ? docSections(keyDoc.data?.doc).filter(sec => sec.key) : [];
+              const markers = dungeonMarkers(dungeonItem?.data);
+              // Markers in the room the party is standing in
+              let here = [];
+              if (inDungeon.x != null) {
+                const room = new Set(roomAt(levelOf(inDungeon.id, inDungeon.levelId), inDungeon.x, inDungeon.y));
+                here = markers.filter(m => m.levelId === inDungeon.levelId && room.has(`${m.x},${m.y}`)).map(m => m.key);
+              }
+              const showing = keyPick ? [keyPick] : here;
+              const entries = showing.map(k => ({ k, sec: sections.find(sec => sec.key === k) }));
+              return (
+                <div>
+                  <h2>Room key</h2>
+                  {!keyDoc && (
+                    <div className="adv-muted">This dungeon has no key yet. <a href={`/create/document?attach=battlemap:${inDungeon.id}`} target="_blank" rel="noreferrer" style={{ color: '#c9a84c' }}>Write one ↗</a> (or use the Key button in the dungeon editor).</div>
+                  )}
+                  {keyDoc && !showing.length && <div className="adv-muted">{inDungeon.x == null ? 'Place the party to see their room’s entry.' : 'No numbered marker in the party’s current room.'}</div>}
+                  {keyDoc && entries.map(({ k, sec }) => (
+                    <div key={k} className="key-entry">
+                      {sec ? <DocView doc={sec.doc} compact /> : <div className="adv-muted">Marker {k} has no entry in the key yet.</div>}
+                    </div>
+                  ))}
+                  {keyPick && <button className="adv-btn small" style={{ marginTop: 4 }} onClick={() => setKeyPick(null)}>Back to the party’s room</button>}
+                  {keyDoc && !!sections.length && (
+                    <div className="key-index">
+                      {sections.map(sec => {
+                        const m = markers.find(mm => mm.key === sec.key);
+                        return (
+                          <button key={sec.index} className={`key-index-item${showing.includes(sec.key) ? ' active' : ''}`} title={sec.title}
+                            onClick={() => { setKeyPick(sec.key); if (m) setDungeonFocus({ levelId: m.levelId, x: m.x, y: m.y, nonce: Date.now() }); }}>
+                            {sec.key}
+                          </button>
+                        );
+                      })}
+                      <a className="adv-btn small" href={`/create/document?id=${keyDoc.id}`} target="_blank" rel="noreferrer">Edit key ↗</a>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div>
               <h2>Party</h2>

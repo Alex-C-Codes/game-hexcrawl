@@ -268,6 +268,12 @@ export default function EditorPage() {
         <button id="btn-load"   className="hdr-btn">Load JSON</button>
         <button id="btn-save"   className="hdr-btn primary">Save</button>
         <button id="btn-export" className="hdr-btn">Export JSON</button>
+        <button className="hdr-btn" title="Write this dungeon's room key: headings like “3. The Crypt” go with marker 3"
+          onClick={() => {
+            const dungeonId = window.editorGetContentId?.() || contentId;
+            if (!dungeonId) { window.editorShowToast?.('Save the dungeon first, then open its key'); return; }
+            window.open(`/create/document?attach=battlemap:${dungeonId}`, '_blank');
+          }}>Key</button>
         <button className="hdr-btn" onClick={exportPdf} title="Every layer as its own page">Export PDF</button>
         <button className="hdr-btn" onClick={exportJpg} title="The current layer as an image">Export JPG</button>
         <label className="hdr-check" title="Tokens and notes are GM information — leave off for a player handout">

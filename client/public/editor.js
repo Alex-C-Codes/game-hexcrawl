@@ -5810,6 +5810,7 @@ function initView() {
 
 // ── Exposed API (called from React) ───────────────────────────────────────────
 window.editorSwitchLevel  = switchLevel;
+window.editorGetContentId = () => currentContentId;
 window.editorAddLevel     = addLevel;
 window.editorDeleteLevel  = deleteLevel;
 window.editorRenameLevel  = renameLevel;

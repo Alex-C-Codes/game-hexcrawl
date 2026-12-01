@@ -18,6 +18,7 @@ import PlayAdventuresPage     from './pages/PlayAdventuresPage';
 import SessionPage            from './pages/SessionPage';
 import EncounterTablePage     from './pages/EncounterTablePage';
 import FragmentPage           from './pages/FragmentPage';
+import DocumentPage           from './pages/DocumentPage';
 import Navbar                 from './components/NavBar';
 import ProtectedRoute         from './components/ProtectedRoute';
 import { AuthProvider }       from './lib/AuthContext';
@@ -58,6 +59,7 @@ export default function App() {
               <Route path="/create/adventure"          element={<AdventurePage />} />
               <Route path="/create/encounter"          element={<EncounterTablePage />} />
               <Route path="/create/fragment"           element={<FragmentPage />} />
+              <Route path="/create/document"           element={<DocumentPage />} />
               <Route path="/play"                      element={<PlayAdventuresPage />} />
               <Route path="/play/session/:id"          element={<SessionPage />} />
               <Route path="/library"                  element={<LibraryPage />} />

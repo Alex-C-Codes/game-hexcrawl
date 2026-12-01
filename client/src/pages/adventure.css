@@ -247,3 +247,9 @@
 .adv-modes button:disabled { opacity: 0.5; cursor: default; }
 
 .frag-notice.place-notice { border-color: #ffd24a; box-shadow: 0 0 24px rgba(255,210,74,0.3); }
+
+/* Dungeon key in the session panel */
+.key-entry { border: 1px solid #2a2418; border-radius: 6px; background: #15120d; padding: 10px 12px; margin-top: 6px; max-height: 46vh; overflow-y: auto; }
+.key-index { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; align-items: center; }
+.key-index-item { min-width: 26px; height: 26px; border-radius: 13px; border: 1px solid #5a4a28; background: none; color: #c9a84c; font-family: Georgia, serif; font-size: 0.74rem; cursor: pointer; padding: 0 6px; }
+.key-index-item.active, .key-index-item:hover { background: #c9a84c; color: #15110a; }

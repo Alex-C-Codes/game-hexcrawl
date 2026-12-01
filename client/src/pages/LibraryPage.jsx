@@ -4,12 +4,12 @@ import { getAll, remove, upsert } from '../lib/storage';
 
 const LEGACY_KEY = 'hx_content';
 
-const TYPE_LABELS = { battlemap: 'Battlemap', article: 'Article', hexmap: 'Hex Map', faction: 'Faction', item: 'Item', creature: 'Creature', spell: 'Spell', adventure: 'Adventure', encounter_table: 'Encounter Table', fragment: 'Map Fragment' };
-const TYPE_ICONS  = { battlemap: '⚔️', article: '📜', hexmap: '🗺️', faction: '🛡️', item: '💎', creature: '🐉', spell: '✨', adventure: '🧭', encounter_table: '🎲', fragment: '🗺' };
-const EDIT_PATHS  = { battlemap: '/create/battlemap', article: '/create/article', hexmap: '/create/hexmap', faction: '/create/faction', item: '/create/item', creature: '/create/creature', spell: '/create/spell', adventure: '/create/adventure', encounter_table: '/create/encounter', fragment: '/create/fragment' };
+const TYPE_LABELS = { battlemap: 'Battlemap', article: 'Article', hexmap: 'Hex Map', faction: 'Faction', item: 'Item', creature: 'Creature', spell: 'Spell', adventure: 'Adventure', encounter_table: 'Encounter Table', fragment: 'Map Fragment', document: 'Document' };
+const TYPE_ICONS  = { battlemap: '⚔️', article: '📜', hexmap: '🗺️', faction: '🛡️', item: '💎', creature: '🐉', spell: '✨', adventure: '🧭', encounter_table: '🎲', fragment: '🗺', document: '📖' };
+const EDIT_PATHS  = { battlemap: '/create/battlemap', article: '/create/article', hexmap: '/create/hexmap', faction: '/create/faction', item: '/create/item', creature: '/create/creature', spell: '/create/spell', adventure: '/create/adventure', encounter_table: '/create/encounter', fragment: '/create/fragment', document: '/create/document' };
 
 const FILTERS = ['All', 'Battlemap', 'Article', 'Hex Map', 'Faction', 'Item', 'Creature', 'Spell'];
-const TYPE_KEYS = { 'All': null, 'Battlemap': 'battlemap', 'Article': 'article', 'Hex Map': 'hexmap', 'Faction': 'faction', 'Item': 'item', 'Creature': 'creature', 'Spell': 'spell', 'Adventure': 'adventure', 'Encounter Table': 'encounter_table', 'Map Fragment': 'fragment' };
+const TYPE_KEYS = { 'All': null, 'Battlemap': 'battlemap', 'Article': 'article', 'Hex Map': 'hexmap', 'Faction': 'faction', 'Item': 'item', 'Creature': 'creature', 'Spell': 'spell', 'Adventure': 'adventure', 'Encounter Table': 'encounter_table', 'Map Fragment': 'fragment', 'Document': 'document' };
 
 function formatDate(iso) {
   if (!iso) return '';
@@ -57,7 +57,9 @@ export default function LibraryPage() {
   }
 
   const typeKey = TYPE_KEYS[filter];
-  const visible = typeKey ? items.filter(i => i.type === typeKey) : items;
+  // Documents attached to something (e.g. a dungeon's key) live with their owner, not in this list
+  const listed = items.filter(i => !(i.type === 'document' && i.data?.attachedTo));
+  const visible = typeKey ? listed.filter(i => i.type === typeKey) : listed;
 
   return (
     <div style={{ background: '#111', minHeight: '100vh', fontFamily: 'Georgia, serif', paddingTop: 80 }}>
