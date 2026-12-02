@@ -10,6 +10,8 @@ const NAV_LINKS = [
 export default function Navbar() {
   const { pathname } = useLocation();
   const { user, signOut } = useAuth();
+  // Editors opened inside a document's side drawer don't need the site menu
+  if (new URLSearchParams(window.location.search).get('embed') === '1') return null;
 
   return (
     <nav style={{

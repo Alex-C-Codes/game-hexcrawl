@@ -1,4 +1,5 @@
 /* Hex Map Editor — scoped to #hexmap-root */
+#hexmap-root.embedded { top: 0; }   /* inside a document: no site menu above */
 #hexmap-root {
   position: fixed;
   top: 44px;
@@ -70,6 +71,7 @@
   white-space: nowrap;
 }
 #hexmap-root .hx-btn:hover { border-color: #5a5040; color: #c9a84c; }
+#hexmap-root .hx-btn.active { border-color: #c9a84c; color: #c9a84c; background: #1e1a0c; }
 #hexmap-root .hx-btn.primary {
   color: #c9a84c;
   border-color: #c9a84c;

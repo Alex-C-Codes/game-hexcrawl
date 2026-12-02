@@ -3,21 +3,26 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import { Placeholder, CharacterCount } from '@tiptap/extensions';
-import { makeLibLink, makeEntryEmbed, Callout, openPath } from '../lib/docExtensions';
+import { makeLibLink, makeEntryEmbed, Callout, openPath, ListSeries, NumberedHeadings, TableResizing, makeHexRef, HeadingPlace } from '../lib/docExtensions';
 import { LinkCard, EntryEmbedView } from './LinkCard';
 import '../pages/doc.css';
 
 // The one list of editor features, shared by the document editor and every
 // read-only view, so a document looks the same wherever it's shown.
-export function docExtensions(getItems, placeholder) {
+export function docExtensions(getItems, placeholder, hexOptions) {
   return [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true, HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } } }),
     TableKit.configure({ table: { resizable: false } }),
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
     CharacterCount,
     Callout,
+    ListSeries,
+    NumberedHeadings,
+    HeadingPlace,
+    TableResizing,
     makeLibLink(getItems),
     makeEntryEmbed(EntryEmbedView),
+    makeHexRef(hexOptions),
   ];
 }
 

@@ -93,6 +93,7 @@ const TOKEN_TYPES = {
   item:     { label: 'Item',     color: '#4a9ad0', shape: 'diamond' },
   creature: { label: 'Creature', color: '#c05050', shape: 'circle'  },
   fragment: { label: 'Map Fragment', color: '#d08a3a', shape: 'diamond' },
+  document: { label: 'Document', color: '#c9a84c', shape: 'square'  },
   // Notes live only on the map: no refId, and they carry their own `text`
   note:     { label: 'Note',     color: '#d8c47a', shape: 'note'    },
 };
@@ -4726,15 +4727,18 @@ function render() {
 }
 
 function updateStatus() {
+  // The read-only viewer (dungeon-view.html) has no status bar
+  const posEl = document.getElementById('status-pos'), tileEl = document.getElementById('status-tile'), toolEl = document.getElementById('status-tool');
+  if (!posEl || !tileEl || !toolEl) return;
   const t = mouse.onCanvas ? getTile(mouse.tx, mouse.ty) : null;
-  document.getElementById('status-pos').textContent  = mouse.onCanvas ? `(${mouse.tx}, ${mouse.ty})` : '';
+  posEl.textContent  = mouse.onCanvas ? `(${mouse.tx}, ${mouse.ty})` : '';
   const here = mouse.onCanvas ? tokens.filter(tk => tk.x === mouse.tx && tk.y === mouse.ty) : [];
   const prop = mouse.onCanvas ? propAtPoint(mouse.rawX, mouse.rawY) : null;
   const names = [...(prop ? [PROPS[prop.kind].label] : []), ...here.map(tk => tk.name || TOKEN_TYPES[tk.type]?.label)];
   const hereLabel = names.length ? ` · ${names.join(', ')}` : '';
-  document.getElementById('status-tile').textContent = t ? `Tile: ${TILES[t]?.label ?? t}${TILES[t]?.difficult ? ' (difficult)' : ''}${hereLabel}` : '';
+  tileEl.textContent = t ? `Tile: ${TILES[t]?.label ?? t}${TILES[t]?.difficult ? ' (difficult)' : ''}${hereLabel}` : '';
   const snapIndicator = activeTool === 'rect' ? (rectOptions.snapGrid ? ' [snap]' : ' [free]') : '';
-  document.getElementById('status-tool').textContent =
+  toolEl.textContent =
     spaceDown ? 'Tool: pan (space)' : `Tool: ${activeTool}${snapIndicator}`;
 }
 
@@ -5447,7 +5451,7 @@ function buildExportPages(mimeType = 'image/png', { allLevels = false, includeTo
       view.scale = px / TILE_SIZE;
       view.ox = (pad - b.minX) * px; view.oy = (pad - b.minY) * px;
       render();
-      pages.push({ name: lv.name, dataUrl: off.toDataURL(mimeType, 0.92), width: off.width, height: off.height });
+      pages.push({ id: lv.id, name: lv.name, dataUrl: off.toDataURL(mimeType, 0.92), width: off.width, height: off.height });
     }
   } finally {
     ({ canvas, ctx, grid, doors, secretDoors, windows, walls, markers, tokens, textboxes, props,

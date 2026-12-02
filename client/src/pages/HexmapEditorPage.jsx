@@ -1,11 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { getByType } from '../lib/storage';
+import { docPlainText } from '../lib/docExtensions';
+import { hexMentions } from '../lib/hexcoords';
 import './hexmap.css';
 
-const LINK_OPEN_PATHS = { article: '/create/article', battlemap: '/create/battlemap', fragment: '/create/fragment' };
-const LINK_TYPE_LABELS = { article: 'Article', battlemap: 'Battlemap', fragment: 'Map Fragment' };
-const LINK_TYPE_BADGES = { article: 'A', battlemap: 'B', fragment: 'F' };
+const LINK_OPEN_PATHS = { article: '/create/document', document: '/create/document', battlemap: '/create/battlemap', fragment: '/create/fragment' };
+const LINK_TYPE_LABELS = { article: 'Document', document: 'Document', battlemap: 'Battlemap', fragment: 'Map Fragment' };
+const LINK_TYPE_BADGES = { article: 'D', document: 'D', battlemap: 'B', fragment: 'F' };
 
 // Paintable attribute layers — zone-of-influence style overlays. Mirrors the
 // ATTRIBUTE_TYPES registry in hexmap.js; adding a new paintable attribute
@@ -183,6 +185,11 @@ function SLabel({ children }) {
 export default function HexmapEditorPage() {
   const [searchParams] = useSearchParams();
   const contentId = searchParams.get('id') || null;
+  const hexParam = searchParams.get('hex');      // "q,r" — opened from a hex link in a document
+  const [showNumbers, setShowNumbers] = useState(false);
+  const hexParamRef = useRef(hexParam);
+  hexParamRef.current = hexParam;
+  const [mentions, setMentions] = useState(new Map());   // "q,r" → [{ docId, docName, heading }]
   const navigate = useNavigate();
 
   const [tab,      setTab]     = useState('biomes');
@@ -212,20 +219,24 @@ export default function HexmapEditorPage() {
 
   const refreshLinkables = useCallback(async () => {
     const [articleList, battlemapList, factionList] = await Promise.all([
-      getByType('article'),
+      getByType('document').then(docs => docs.filter(d => !d.data?.attachedTo)),
       getByType('battlemap'),
       getByType('faction'),
     ]);
     setArticles(articleList);
+    getByType('document').then(docs => setMentions(hexMentions(docs, contentId))).catch(() => {});
     setBattlemaps(battlemapList);
     getByType('fragment').then(setFragments).catch(() => {});
     articlesMapRef.current   = new Map(articleList.map(a => [a.id, a]));
     battlemapsMapRef.current = new Map(battlemapList.map(b => [b.id, b]));
     factionsMapRef.current   = new Map(factionList.map(f => [f.id, f]));
-  }, []);
+  }, [contentId]);
 
   useEffect(() => {
     window.__hexmapContentId = contentId;
+    window.__hexmapOnNumbersChanged = setShowNumbers;
+    const want = hexParamRef.current?.split(',').map(Number);
+    window.__hexmapFocusHex = want && want.length === 2 && want.every(Number.isFinite) ? { q: want[0], r: want[1] } : null;
     window.__hexmapOnLinksChanged = () => {
       if (window.hexmapGetAllLinks) setLinks(window.hexmapGetAllLinks());
     };
@@ -248,8 +259,8 @@ export default function HexmapEditorPage() {
         const item = link.type === 'battlemap'
           ? battlemapsMapRef.current.get(link.id)
           : articlesMapRef.current.get(link.id);
-        const preview = link.type === 'article'
-          ? (item?.data?.text || '').replace(/\s+/g, ' ').trim().slice(0, 200)
+        const preview = link.type === 'article' || link.type === 'document'
+          ? (item?.data?.text || docPlainText(item?.data?.doc)).replace(/\s+/g, ' ').trim().slice(0, 200)
           : '';
         return { ...link, preview };
       });
@@ -271,6 +282,8 @@ export default function HexmapEditorPage() {
         return full ? { ...attr, faction: full } : attr;
       });
       setSelectedHex({ ...info, attributes });
+      // Inside a document's map panel: tell the document which hex you picked
+      if (window.parent !== window) window.parent.postMessage({ type: 'hexmap-hex-selected', id: contentId, q, r }, window.location.origin);
     };
 
     refreshLinkables();
@@ -283,10 +296,35 @@ export default function HexmapEditorPage() {
     return () => {
       if (window.cleanupHexmap) window.cleanupHexmap();
       window.__hexmapContentId = null;
+      window.__hexmapOnNumbersChanged = null;
       const s = document.querySelector('script[src="/hexmap.js"]');
       if (s) document.body.removeChild(s);
     };
   }, [contentId, refreshLinkables, navigate]);
+
+  // A different hex link followed while this map is already open
+  useEffect(() => {
+    const want = hexParam?.split(',').map(Number);
+    if (want?.length === 2 && want.every(Number.isFinite)) window.hexmapFocusHex?.(want[0], want[1]);
+  }, [hexParam]);
+
+  // Inside a document's map panel: the document asks to show the hex you're writing about
+  useEffect(() => {
+    if (window.parent === window) return undefined;
+    const onMsg = e => {
+      if (e.origin !== window.location.origin || e.data?.type !== 'hexmap-focus') return;
+      if (Number.isFinite(e.data.q) && Number.isFinite(e.data.r)) window.hexmapFocusHex?.(e.data.q, e.data.r);
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  const toggleNumbers = () => { const v = !showNumbers; setShowNumbers(v); window.hexmapSetShowNumbers?.(v); };
+  const renumber = () => {
+    if (!window.confirm('Number the hexes again, starting from the current top-left hex as 0101?\n\nHex links in your documents follow along automatically; any numbers you wrote down elsewhere will change. Save the map to keep it.')) return;
+    window.hexmapRenumber?.();
+    if (selectedHex) window.hexmapFocusHex?.(selectedHex.q, selectedHex.r);
+  };
 
   // Refresh article list and links when the Links tab is opened, or the active layer changes
   useEffect(() => {
@@ -456,7 +494,7 @@ export default function HexmapEditorPage() {
   ] : [];
 
   return (
-    <div id="hexmap-root">
+    <div id="hexmap-root" className={searchParams.get('embed') === '1' ? 'embedded' : undefined}>
       <div id="hx-header">
         <h1>Hex Map Editor</h1>
         <div className="hx-sep" />
@@ -468,6 +506,12 @@ export default function HexmapEditorPage() {
         <button className="hx-btn" onClick={exportPdf}>Export PDF</button>
         <button className="hx-btn" onClick={exportJpg}>Export JPG</button>
         <button id="btn-hx-fit"    className="hx-btn">Fit View</button>
+        <div className="hx-sep" />
+        <button className={`hx-btn${showNumbers ? ' active' : ''}`} onClick={toggleNumbers}
+          title="Show each hex's number (XXYY: column, then row). Type #0142 in a document to link to a hex.">
+          {showNumbers ? '✓ ' : ''}Hex numbers
+        </button>
+        {showNumbers && <button className="hx-btn" onClick={renumber} title="Start numbering again from the current top-left hex">Renumber</button>}
       </div>
 
       <div id="hx-layerbar">
@@ -617,11 +661,11 @@ export default function HexmapEditorPage() {
                 </div>
               )}
 
-              {/* Available articles */}
+              {/* Available documents */}
               <div className="hx-links-section">
-                <div className="hx-links-label">Drag an article to a hex</div>
+                <div className="hx-links-label">Drag a document to a hex</div>
                 {articles.length === 0 ? (
-                  <div className="hx-links-empty">No articles saved yet.<br />Create one in the Article Editor.</div>
+                  <div className="hx-links-empty">No documents yet.<br />Create one under Create → Document.</div>
                 ) : (
                   articles.map(a => (
                     <div
@@ -629,11 +673,11 @@ export default function HexmapEditorPage() {
                       className="hx-draggable-article"
                       draggable
                       onDragStart={e => {
-                        e.dataTransfer.setData('application/hexmap-link', JSON.stringify({ id: a.id, name: a.name, type: 'article' }));
+                        e.dataTransfer.setData('application/hexmap-link', JSON.stringify({ id: a.id, name: a.name, type: 'document' }));
                         e.dataTransfer.effectAllowed = 'link';
                       }}
                     >
-                      <span className="hx-link-badge">A</span>
+                      <span className="hx-link-badge">D</span>
                       <span className="hx-link-name" title={a.name}>{a.name}</span>
                     </div>
                   ))
@@ -789,8 +833,8 @@ export default function HexmapEditorPage() {
         {selectedHex && (
           <div id="hx-inspect-panel">
             <div className="hx-inspect-header">
-              <span>Hex ({selectedHex.q}, {selectedHex.r})</span>
-              <button className="hx-link-unlink" onClick={() => setSelectedHex(null)} title="Close">×</button>
+              <span>Hex {selectedHex.code}</span>
+              <button className="hx-link-unlink" onClick={() => { setSelectedHex(null); window.hexmapFocusHex?.(null); }} title="Close">×</button>
             </div>
 
             <div className="hx-inspect-section">
@@ -864,6 +908,21 @@ export default function HexmapEditorPage() {
                   >
                     <span className="hx-link-badge">{LINK_TYPE_BADGES[l.type]}</span>
                     <span className="hx-link-name" title={l.name}>{l.name}</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hx-inspect-section">
+              <div className="hx-links-label">Mentioned in</div>
+              {!(mentions.get(`${selectedHex.q},${selectedHex.r}`) || []).length ? (
+                <div className="hx-links-empty">No document links to hex {selectedHex.code} yet. Type #{selectedHex.code} in a document to link it.</div>
+              ) : (
+                mentions.get(`${selectedHex.q},${selectedHex.r}`).map((m, i) => (
+                  <div key={i} className="hx-link-row hx-inspect-link" title="Open the document at this hex"
+                    onClick={() => navigate(`/create/document?id=${m.docId}&hex=${encodeURIComponent(`${contentId}:${selectedHex.q},${selectedHex.r}`)}`)}>
+                    <span className="hx-link-badge">D</span>
+                    <span className="hx-link-name">{m.docName}{m.heading ? ` › ${m.heading}` : ''}</span>
                   </div>
                 ))
               )}

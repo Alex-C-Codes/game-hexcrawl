@@ -107,6 +107,7 @@
     article:   { badge: 'A', color: '#c9a84c' },
     battlemap: { badge: 'B', color: '#b05a4a' },
     fragment:  { badge: 'F', color: '#d08a3a' },
+    document:  { badge: 'D', color: '#c9a84c' },
   };
 
   // ── Paintable attribute layers — zone-of-influence style overlays ────────
@@ -252,7 +253,11 @@
     current:     { label: 'Air/Water Current', color: '#7ec8e3', width: 2, dash: [2, 4] },
     leyline:     { label: 'Ley Line',          color: '#a070d0', width: 2, dash: [1, 3] },
     trade_route: { label: 'Trade Route',       color: '#e0b04c', width: 2, dash: [8, 4] },
+    lightning_rail: { label: 'Lightning Rail', color: '#6ee8ff', width: 2, dash: [], style: 'rail' },
   };
+  // Every route sits on a dark outline so it reads on any terrain (a tan road
+  // on desert, a green river on forest). Stronger for roads, which are thin and dashed.
+  const ROUTE_CASING = { road: 0.85, trade_route: 0.8, current: 0.55, leyline: 0.55 };
   // Colors are user-editable per type (see buildRoutePalette) — this is the live copy.
   let routeTypeColors = Object.fromEntries(Object.entries(ROUTE_TYPES).map(([k, v]) => [k, v.color]));
   let currentRouteType = Object.keys(ROUTE_TYPES)[0];
@@ -1070,6 +1075,26 @@
   let currentTool  = 'paint';
   let currentContentId = null;
 
+  // ── Hex numbers (XXYY = column, row) ── numbering counts from the top-left
+  // painted hex and is frozen into the map on its first save, so hexes added
+  // later above or to the left get 00 or negative numbers instead of shifting
+  // every number on the map.
+  let coordOrigin = null;      // { q, r } once frozen
+  let showHexNumbers = false;
+  let focusHex = null;         // { q, r } highlighted (selected / opened from a document)
+  function floatingOrigin() {
+    let mq = Infinity, mr = Infinity;
+    for (const l of layers) for (const k of l.grid.keys()) {
+      const [q, r] = k.split(',').map(Number);
+      if (q < mq) mq = q;
+      if (r < mr) mr = r;
+    }
+    return isFinite(mq) ? { q: mq, r: mr } : { q: 0, r: 0 };
+  }
+  function originNow() { return coordOrigin || floatingOrigin(); }
+  function pad2(n) { return n < 0 ? '-' + String(-n).padStart(2, '0') : String(n).padStart(2, '0'); }
+  function hexCode(q, r) { const o = originNow(); return pad2(q - o.q + 1) + pad2(r - o.r + 1); }
+
   // ── Attribute painting (zone-of-influence style overlays) ────────────────
   // currentPaintTarget is 'biome' or an ATTRIBUTE_TYPES key — paint/erase/fill/
   // radius/pick all branch on it. currentAttrValue is the swatch currently
@@ -1184,7 +1209,9 @@
     };
   }
 
+  let unsaved = false;   // edits since the last save (lets a document warn before closing an embedded editor)
   function pushUndo(before) {
+    unsaved = true;
     L().undoStack.push(before);
     if (L().undoStack.length > 80) L().undoStack.shift();
     L().redoStack = [];
@@ -1192,6 +1219,7 @@
 
   function undo() {
     if (!L().undoStack.length) return;
+    unsaved = true;
     L().redoStack.push(snapshot());
     const prev = L().undoStack.pop();
     L().grid = prev.grid;
@@ -1202,6 +1230,7 @@
 
   function redo() {
     if (!L().redoStack.length) return;
+    unsaved = true;
     L().undoStack.push(snapshot());
     const next = L().redoStack.pop();
     L().grid = next.grid;
@@ -1241,6 +1270,7 @@
     }
     return {
       q, r,
+      code: hexCode(q, r),
       biome: biomeKey ? {
         key: biomeKey,
         label: BIOMES[biomeKey]?.label || biomeKey,
@@ -1257,20 +1287,69 @@
     if (!route.points || route.points.length < 2) return;
     const def = ROUTE_TYPES[route.type];
     if (!def) return;
+    const pts = route.points.map(p => { const { x, y } = hexToPixel(p.q, p.r, size); return { x: x + cxOff, y: y + cyOff }; });
+    const color = routeTypeColors[route.type] ?? def.color;
+    const trace = (list) => { ctx.beginPath(); list.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); };
     ctx.save();
-    ctx.strokeStyle = routeTypeColors[route.type] ?? def.color;
-    ctx.lineWidth = Math.max(1, def.width * scale);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    if (def.style === 'rail') { drawRail(pts, color, trace); ctx.restore(); return; }
+    const w = Math.max(1, def.width * scale);
+    // Dark outline underneath
+    ctx.setLineDash([]);
+    ctx.strokeStyle = `rgba(28,18,8,${ROUTE_CASING[route.type] ?? 0.45})`;
+    ctx.lineWidth = w + Math.max(2, 2.2 * scale);
+    trace(pts); ctx.stroke();
+    // The route itself
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
     ctx.setLineDash((def.dash || []).map(d => d * scale));
-    ctx.beginPath();
-    route.points.forEach((p, i) => {
-      const { x, y } = hexToPixel(p.q, p.r, size);
-      const sx = x + cxOff, sy = y + cyOff;
-      if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-    });
-    ctx.stroke();
+    trace(pts); ctx.stroke();
     ctx.restore();
+  }
+
+  // Lightning rail: sleepers, two steel rails, and a crackling line of power between them
+  function drawRail(pts, color, trace) {
+    const gauge = Math.max(1.5, 1.6 * scale);           // half the distance between the rails
+    // Offset the line sideways, mitred at the corners so the rails stay parallel
+    const offset = d => pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      let nx = -(b.y - a.y), ny = b.x - a.x;
+      const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
+      let k = 1;
+      if (i > 0 && i < pts.length - 1) {
+        const ax = p.x - pts[i - 1].x, ay = p.y - pts[i - 1].y, al = Math.hypot(ax, ay) || 1;
+        const n1x = -ay / al, n1y = ax / al;
+        k = 1 / Math.max(0.5, n1x * nx + n1y * ny);
+      }
+      return { x: p.x + nx * d * k, y: p.y + ny * d * k };
+    });
+    // Bed
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(20,16,14,0.8)';
+    ctx.lineWidth = gauge * 2 + Math.max(3, 3 * scale);
+    trace(pts); ctx.stroke();
+    // Sleepers
+    ctx.strokeStyle = '#6a4a2a';
+    ctx.lineWidth = gauge * 2 + Math.max(2, 2 * scale);
+    ctx.lineCap = 'butt';
+    ctx.setLineDash([Math.max(1, 0.9 * scale), Math.max(2, 2.2 * scale)]);
+    trace(pts); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineCap = 'round';
+    // Rails
+    ctx.strokeStyle = '#c8d0d8';
+    ctx.lineWidth = Math.max(1, 0.55 * scale);
+    trace(offset(gauge)); ctx.stroke();
+    trace(offset(-gauge)); ctx.stroke();
+    // Power
+    ctx.strokeStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = Math.max(3, 4 * scale);
+    ctx.lineWidth = Math.max(1, 0.6 * scale);
+    ctx.setLineDash([Math.max(2, 3 * scale), Math.max(1, 1.5 * scale)]);
+    trace(pts); ctx.stroke();
+    ctx.shadowBlur = 0;
   }
 
   // ── Flood fill — only spreads across hexes that already have terrain, but
@@ -1362,6 +1441,26 @@
       out.push({ x: cx + size * 0.38 + i * gap, y: cy - size * 0.48, r });
     }
     return out;
+  }
+
+  function drawHexNumbers(size, cxOff, cyOff, margin) {
+    ctx.save();
+    ctx.font = `${Math.max(7, Math.round(size * 0.3))}px Georgia, serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillStyle = 'rgba(255,248,230,0.85)';
+    for (const k of L().grid.keys()) {
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = hexToPixel(q, r, size);
+      const sx = x + cxOff, sy = y + cyOff + size * 0.62;
+      if (sx < -margin || sx > canvas.width + margin || sy < -margin || sy > canvas.height + margin) continue;
+      const t = hexCode(q, r);
+      ctx.strokeText(t, sx, sy);
+      ctx.fillText(t, sx, sy);
+    }
+    ctx.restore();
   }
 
   function drawLinkIndicators(cx, cy, size, links) {
@@ -1469,6 +1568,18 @@
       drawLinkIndicators(sx, sy, size, links);
     }
 
+    if ((viewMode ? viewNumbers : showHexNumbers) && size >= 11) drawHexNumbers(size, cxOff, cyOff, margin);
+    if (focusHex && !viewMode) {
+      const { x, y } = hexToPixel(focusHex.q, focusHex.r, size);
+      ctx.save();
+      traceHexPath(x + cxOff, y + cyOff, size - 1.5);
+      ctx.lineWidth = Math.max(2, size * 0.12);
+      ctx.strokeStyle = '#f0c850';
+      ctx.shadowColor = 'rgba(240,200,80,0.8)'; ctx.shadowBlur = 8;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (viewMode) {
       drawViewMarker(size, cxOff, cyOff);
       drawPath(size, cxOff, cyOff);
@@ -1513,6 +1624,7 @@
   let viewFog   = null;     // { sets: Map(layerId → Set of "q,r"), player: bool }
   let viewParty = null;     // { layerId, q, r, mode }
   let viewPath  = null;     // { layerId, points: [{q,r}] } — the planned route
+  let viewNumbers = false; // hex numbers in view mode (documents' map panel)
   let viewPins  = [];       // quest markers: [{ id, layerId, q, r, label, color }]
 
   // Quest markers: drawn above the fog, so players can head for places they haven't seen yet
@@ -1815,11 +1927,13 @@
   async function saveToLibrary() {
     const id = currentContentId || crypto.randomUUID();
     currentContentId = id;
+    if (!coordOrigin) coordOrigin = floatingOrigin();   // freeze the numbering
     try {
       await window.hxStorage.upsert({
         id, type: 'hexmap', name: getMapName(),
-        data: { layers: layersToSaveData(), activeLayer: currentLayerIdx, routeColors: routeTypeColors },
+        data: { layers: layersToSaveData(), activeLayer: currentLayerIdx, routeColors: routeTypeColors, coordOrigin, showHexNumbers },
       });
+      unsaved = false;
       showToast('Saved to library!');
     } catch (e) {
       console.error('hexmap save error', e);
@@ -1842,13 +1956,17 @@
   // Returns one { name, dataUrl, width, height } PNG per non-empty layer, each
   // tightly cropped to just that layer's own painted hexes and routes — same
   // padding convention as fitView(), so only what you've actually drawn is exported.
-  function buildExportPages(mimeType = 'image/png') {
-    const EXPORT_SIZE = 42; // fixed print resolution, independent of on-screen zoom
+  // opts: { layerIdx, size, numbers, links } — documents export each layer with
+  // hex numbers and link badges for the DM version of a map figure.
+  function buildExportPages(mimeType = 'image/png', opts = {}) {
+    const EXPORT_SIZE = opts.size || 42; // fixed print resolution, independent of on-screen zoom
     const pad = EXPORT_SIZE * 2;
 
-    // Only the currently-active layer — not the whole map.
+    // Only the currently-active layer (or the one asked for) — not the whole map.
+    const savedLayerIdx = currentLayerIdx;
+    if (opts.layerIdx != null && layers[opts.layerIdx]) currentLayerIdx = opts.layerIdx;
     const layer = L();
-    if (!layer.grid.size && !layer.routes.length) return [];
+    if (!layer.grid.size && !layer.routes.length) { currentLayerIdx = savedLayerIdx; return []; }
 
     // drawHex/drawRoute paint onto the shared module-level `canvas`/`ctx`/`scale` —
     // redirect them at an offscreen canvas for the duration of the export, then restore.
@@ -1891,12 +2009,22 @@
     for (const route of layer.routes) {
       drawRoute(route, EXPORT_SIZE, cxOff, cyOff);
     }
+    if (opts.links) {
+      for (const [k, links] of layer.hexLinks) {
+        if (!links.length) continue;
+        const [q, r] = k.split(',').map(Number);
+        const { x, y } = hexToPixel(q, r, EXPORT_SIZE);
+        drawLinkIndicators(x + cxOff, y + cyOff, EXPORT_SIZE, links);
+      }
+    }
+    if (opts.numbers) drawHexNumbers(EXPORT_SIZE, cxOff, cyOff, EXPORT_SIZE * 4);
 
-    const page = { name: layer.name, dataUrl: off.toDataURL(mimeType, 0.92), width, height };
+    const page = { id: layer.id, name: layer.name, dataUrl: off.toDataURL(mimeType, 0.88), width, height };
 
     canvas = savedCanvas;
     ctx = savedCtx;
     scale = savedScale;
+    currentLayerIdx = savedLayerIdx;
     return [page];
   }
 
@@ -1914,6 +2042,9 @@
   function applyMapData(data) {
     const item = { data };
     {
+      coordOrigin = data?.coordOrigin || null;
+      showHexNumbers = !!data?.showHexNumbers;
+      window.__hexmapOnNumbersChanged?.(showHexNumbers);
       if (item.data?.routeColors) {
         routeTypeColors = { ...routeTypeColors, ...item.data.routeColors };
       }
@@ -2020,6 +2151,7 @@
       lineSample.className = 'hx-route-linesample';
       lineSample.style.borderTopColor = routeTypeColors[rk];
       if (def.dash && def.dash.length) lineSample.style.borderTopStyle = 'dashed';
+      if (def.style === 'rail') { lineSample.style.borderTopStyle = 'double'; lineSample.style.borderTopWidth = '4px'; lineSample.style.boxShadow = `0 -2px 4px ${routeTypeColors[rk]}`; }
 
       item.appendChild(swatch);
       item.appendChild(label);
@@ -2123,7 +2255,7 @@
     const tileEl  = document.getElementById('hx-status-tile');
     const artEl   = document.getElementById('hx-status-article');
     const toolEl  = document.getElementById('hx-status-tool');
-    if (posEl)  posEl.textContent  = `(${q}, ${r})`;
+    if (posEl)  posEl.textContent  = `Hex ${hexCode(q, r)}`;
     if (tileEl) {
       const tileLabel  = hasTile ? (BIOMES[L().grid.get(key(q, r))]?.label ?? '') : '';
       const routeLabel = route ? (ROUTE_TYPES[route.type]?.label ?? '') : '';
@@ -2307,6 +2439,8 @@
     }
 
     if (currentTool === 'select') {
+      focusHex = { q, r };
+      scheduleRender();
       window.__hexmapOnHexSelect?.(q, r, buildHexInfo(q, r));
       return;
     }
@@ -2443,6 +2577,9 @@
         dimLinks: fog.dimLinks ? new Set(fog.dimLinks) : null, edge: !!fog.edge, sets: new Map(Object.entries(fog.explored || {}).map(([id, keys]) => [id, new Set(keys)])) } : null;
       scheduleRender();
     };
+    window.hexmapViewSetNumbers = (on) => { viewNumbers = !!on; scheduleRender(); };
+    window.hexmapViewLoad = (data) => { applyMapData(data); fitView(); };
+    window.hexmapViewExportPages = (opts = {}) => layers.flatMap((l, i) => buildExportPages(opts.mime || 'image/jpeg', { ...opts, layerIdx: i }));
     window.hexmapViewSetPins  = (pins) => { viewPins = (pins || []).map(p => ({ ...p })); scheduleRender(); };
     window.hexmapViewSetParty = (p) => { viewParty = p ? { ...p } : null; scheduleRender(); };
     window.hexmapViewSetPath  = (p) => { viewPath = p ? { layerId: p.layerId, points: p.points.map(x => ({ ...x })) } : null; scheduleRender(); };
@@ -2480,6 +2617,7 @@
     ctx = canvas.getContext('2d');
 
     viewMode = window.__hexmapView || null;
+    viewNumbers = !!viewMode?.numbers;
     const incomingId = viewMode ? null : (window.__hexmapContentId || null);
     currentContentId = incomingId;
     if (viewMode) {
@@ -2519,7 +2657,7 @@
         if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
         for (const k of ['hexmapGetLayers', 'hexmapGetActiveLayerIndex', 'hexmapSwitchLayer', 'hexmapFit',
                          'hexmapViewSetMarker', 'hexmapViewCenterOn', 'hexmapViewSetFog', 'hexmapViewSetParty',
-                         'hexmapViewSetPath', 'hexmapViewSetPins', 'hexmapViewFitExplored', 'cleanupHexmap']) window[k] = null;
+                         'hexmapViewSetPath', 'hexmapViewSetPins', 'hexmapViewFitExplored', 'hexmapViewSetNumbers', 'hexmapViewLoad', 'hexmapViewExportPages', 'cleanupHexmap']) window[k] = null;
         window.__hexmapOnLayersChanged = null;
         window.__hexmapOnHexHover = null;
         viewMode = null;
@@ -2616,6 +2754,27 @@
     };
     window.hexmapShowToast = showToast;
 
+    // Hex numbers
+    window.hexmapSetShowNumbers = (on) => { showHexNumbers = !!on; scheduleRender(); };
+    window.hexmapGetShowNumbers = () => showHexNumbers;
+    window.hexmapHexCode = hexCode;
+    // Start numbering again from the current top-left hex (links in documents follow along)
+    window.hexmapRenumber = () => { coordOrigin = floatingOrigin(); scheduleRender(); };
+    // Highlight a hex, centre the view on it and open its details
+    window.hexmapHasUnsaved = () => unsaved;
+    window.hexmapFocusHex = (q, r) => {
+      if (q == null) { focusHex = null; scheduleRender(); return; }
+      focusHex = { q, r };
+      if (scale < 1.4) scale = 1.4;
+      const { x, y } = hexToPixel(q, r, HEX_SIZE * scale);
+      ox = -x; oy = -y;
+      scheduleRender();
+      window.__hexmapOnHexSelect?.(q, r, buildHexInfo(q, r));
+    };
+    // Opened from a document's hex link: centre on that hex and show its details
+    const want = !viewMode && window.__hexmapFocusHex;
+    if (want) window.hexmapFocusHex?.(want.q, want.r);
+
     // ── Layers ────────────────────────────────────────────────────────────
     window.hexmapGetLayers = function () {
       return layers.map(l => ({ id: l.id, name: l.name }));
@@ -2695,6 +2854,10 @@
       viewMode = null;
       window.__hexmapOnHexHover      = null;
       window.__hexmapOnHexSelect     = null;
+      window.hexmapFocusHex          = null;
+      window.hexmapHasUnsaved        = null;
+      window.hexmapSetShowNumbers    = null;
+      window.hexmapRenumber          = null;
     };
   }
 

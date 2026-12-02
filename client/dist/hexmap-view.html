@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hex map view</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #080706; overflow: hidden; }
+  #hx-canvas-wrap { position: absolute; inset: 0; }
+  #hx-canvas { display: block; }
+</style>
+</head>
+<body>
+<!-- Draws hex map pictures for documents. The parent page calls
+     iframe.contentWindow.hexmapViewLoad(data) and hexmapViewExportPages(opts)
+     once this frame posts 'hexmap-view-ready'. -->
+<div id="hx-canvas-wrap"><canvas id="hx-canvas"></canvas></div>
+<script>
+  window.__hexmapView = {
+    onReady: function () { window.parent?.postMessage({ type: 'hexmap-view-ready' }, location.origin); },
+  };
+</script>
+<script src="/hexmap.js"></script>
+</body>
+</html>

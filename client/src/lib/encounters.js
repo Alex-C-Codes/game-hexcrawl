@@ -96,7 +96,7 @@ export function rollOnTable(data) {
     row = rows.find(r => roll >= r.from && roll <= r.to) || null;
   }
   const qty = row?.quantity ? rollExpr(row.quantity) : null;
-  return { roll, die, rowId: row?.id || null, text: row?.text || '(no row covers this roll)', refs: row?.refs || [], quantity: qty };
+  return { roll, die, rowId: row?.id || null, text: row ? (row.text || '(this row is empty)') : '(no row covers this roll)', refs: row?.refs || [], quantity: qty };
 }
 
 // ── Which table applies to a hex ──

@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dungeon view</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0b0a; overflow: hidden; }
+  #canvas-wrap { position: absolute; inset: 0; }
+  #editor-canvas { display: block; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<!-- Read-only dungeon viewer. The parent page loads data with
+     iframe.contentWindow.editorViewLoad(data) once __editorOnViewReady fires. -->
+<div class="hidden"><button id="btn-undo"></button><button id="btn-redo"></button></div>
+<div id="canvas-wrap"><canvas id="editor-canvas"></canvas></div>
+<script>
+  window.__editorView = true;
+  window.__editorOnViewReady = function () {
+    window.parent?.postMessage({ type: 'dungeon-view-ready' }, location.origin);
+  };
+  window.__editorOnLevelsChanged = function (levels, idx) {
+    window.parent?.postMessage({ type: 'dungeon-view-levels', levels, idx }, location.origin);
+  };
+  // Forward shortcut keys (Space, V, F, Esc…) to the page around the frame
+  window.addEventListener('keydown', function (e) {
+    if (e.key === ' ') e.preventDefault();
+    window.parent?.postMessage({ type: 'dungeon-view-key', key: e.key }, location.origin);
+  });
+  window.__editorOnViewClick = function (info) {
+    window.parent?.postMessage({ type: 'dungeon-view-click', info }, location.origin);
+  };
+</script>
+<script src="/editor.js"></script>
+</body>
+</html>

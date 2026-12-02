@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { getById, upsert } from '../lib/storage';
+import { getById, upsert, saveIfUnchanged, myAccess, myEmail } from '../lib/storage';
+import { joinItemRoom } from '../lib/presence';
+import ShareDialog from '../components/ShareDialog';
 import { getLibraryList } from '../lib/itemCache';
-import { CALLOUTS, LINK_KINDS, cleanPastedHtml, docSections, dungeonMarkers } from '../lib/docExtensions';
+import { CALLOUTS, LINK_KINDS, cleanPastedHtml, docSections, dungeonMarkers, CREATABLE, EMBEDDABLE, openPath, numberedLists, PLACE_KINDS } from '../lib/docExtensions';
+import { invalidateItem, getItemCached, onItemChanged } from '../lib/itemCache';
+import { mapOrigin, hexCode, hexAtCursor, hexDetails, loadBiomes } from '../lib/hexcoords';
+import HexmapView, { focusHex } from '../components/HexmapView';
 import { findAttachedDoc, createDungeonKey } from '../lib/docs';
 import { LinkCard } from '../components/LinkCard';
 import { docExtensions } from '../components/DocView';
@@ -11,13 +16,30 @@ import './adventure.css';
 import './doc.css';
 
 const STYLES = [['p', 'Normal text'], ['1', 'Heading 1'], ['2', 'Heading 2'], ['3', 'Heading 3']];
-const EMBED_KINDS = new Set(['creature', 'item', 'spell']);
+const EMBED_KINDS = new Set(EMBEDDABLE);
+
+// Everything a document links to or shows — people it's shared with can view these too
+function docLinkedIds(doc, meta) {
+  const ids = new Set();
+  const walk = n => {
+    if (!n) return;
+    if ((n.type === 'libLink' || n.type === 'entryEmbed') && n.attrs?.id) ids.add(String(n.attrs.id));
+    if (n.type === 'hexRef' && n.attrs?.map) ids.add(String(n.attrs.map));
+    (n.content || []).forEach(walk);
+  };
+  walk(doc);
+  if (meta.hexmapId) ids.add(meta.hexmapId);
+  if (meta.attachedTo) ids.add(String(meta.attachedTo).split(':').pop());   // "battlemap:<id>"
+  return [...ids];
+}
 
 // A document: campaign book, dungeon key, lore. Written like a Google Doc,
 // with @-links to anything in the library and stat blocks that pop up.
 export default function DocumentPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const contentId = searchParams.get('id') || null;
+  const hexParamRef = useRef(null);
+  hexParamRef.current = searchParams.get('hex');
   const [id, setId] = useState(() => contentId || crypto.randomUUID());
   const [name, setName] = useState('Untitled Document');
   const [status, setStatus] = useState('saved');       // saved | dirty | saving | error
@@ -26,18 +48,105 @@ export default function DocumentPage() {
   const [hover, setHover] = useState(null);            // { id, kind, label, x, y }
   const [pinned, setPinned] = useState(null);          // { id, kind, label }
   const [picker, setPicker] = useState(null);          // embed picker query
+  const [pickKind, setPickKind] = useState('all');
+  const [pickLevels, setPickLevels] = useState(null);  // { item } — choosing levels for a dungeon map
+  const [continueOpen, setContinueOpen] = useState(false);
+  const [insertOpen, setInsertOpen] = useState(false);
+  const [drawer, setDrawer] = useState(null);          // { kind, id } — an item's editor open beside the page
   const [library, setLibrary] = useState([]);
   const libraryRef = useRef([]);
   const loadedRef = useRef(false);
+  const loadedAtRef = useRef(null);                    // updatedAt of the copy you're editing
+  const [access, setAccess] = useState('owner');       // owner | edit | view
+  const [conflict, setConflict] = useState(null);      // a newer copy someone else saved
+  const [shareOpen, setShareOpen] = useState(false);
   const hoverTimer = useRef(null);
 
   useEffect(() => { getLibraryList(true).then(list => { libraryRef.current = list; setLibrary(list); }); }, []);
 
-  const extensions = useMemo(() => docExtensions(() => libraryRef.current,
-    'Start writing… Type @ to link a creature, item, spell, dungeon or anything else in your library.'), []);
+  // Pin the top bar flush under the site menu, whatever its height
+  const [navH, setNavH] = useState(64);
+  useEffect(() => {
+    const nav = document.querySelector('nav');
+    if (!nav) { setNavH(0); return; }
+    const measure = () => setNavH(Math.round(nav.getBoundingClientRect().height));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, []);
 
-  // Attached documents (dungeon keys): what it belongs to, kept on save
+  // Attached documents (dungeon keys): what it belongs to, kept on save.
+  // Also the hex map that "#0142" hex numbers in this document point at.
   const [meta, setMeta] = useState({});
+  const [hexNotice, setHexNotice] = useState(false);
+  const hexMapRef = useRef(null);          // { id, origin } of this document's hex map
+  const loneMapRef = useRef(null);         // the only hex map in the library, if there's just one
+  // A shared document's map belongs to its owner, so it isn't in your library list
+  const [extraMap, setExtraMap] = useState(null);
+  useEffect(() => {
+    const mid = meta.hexmapId;
+    if (!mid || library.some(i => i.id === mid)) { setExtraMap(null); return; }
+    getItemCached(mid).then(it => setExtraMap(it ? { id: it.id, name: it.name, type: 'hexmap' } : null));
+  }, [meta.hexmapId, library]);
+  const hexMaps = [...library.filter(i => i.type === 'hexmap'), ...(extraMap ? [extraMap] : [])];
+  useEffect(() => {
+    const mapId = meta.hexmapId;
+    hexMapRef.current = null;
+    if (!mapId) return;
+    const load = () => getItemCached(mapId).then(item => { if (item) hexMapRef.current = { id: mapId, origin: mapOrigin(item.data) }; });
+    load();
+    return onItemChanged(mapId, load);
+  }, [meta.hexmapId]);
+  useEffect(() => {
+    loneMapRef.current = null;
+    if (meta.hexmapId || hexMaps.length !== 1) return;
+    const only = hexMaps[0].id;
+    getItemCached(only).then(item => { if (item) loneMapRef.current = { id: only, origin: mapOrigin(item.data) }; });
+  }, [meta.hexmapId, hexMaps.length, hexMaps[0]?.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // ── Map panel ── the hex map beside the page while you write. Hexes this
+  // document links to carry pins; click a hex to link it (Edit) or find it (Read).
+  const [mapOpen, setMapOpen] = useState(() => { try { return localStorage.getItem('hx_doc_mappanel') === '1'; } catch { return false; } });
+  const [panelMapId, setPanelMapId] = useState(null);   // a different map opened from a figure's Explore
+  const [mapItem, setMapItem] = useState(null);
+  const [panelNote, setPanelNote] = useState('');
+  const panelLayerRef = useRef(null);
+  const panelMap = panelMapId || meta.hexmapId || (hexMaps.length === 1 ? hexMaps[0].id : null);
+  useEffect(() => { try { localStorage.setItem('hx_doc_mappanel', mapOpen ? '1' : '0'); } catch { /* private mode */ } }, [mapOpen]);
+  useEffect(() => {
+    if (!mapOpen || !panelMap) { setMapItem(null); return; }
+    let live = true;
+    const load = () => getItemCached(panelMap).then(it => live && setMapItem(it || null));
+    load();
+    const off = onItemChanged(panelMap, load);
+    return () => { live = false; off(); };
+  }, [mapOpen, panelMap]);
+  useEffect(() => {
+    window.__docShowHexMap = (mapId, layerId) => {
+      setMapOpen(true);
+      setPanelMapId(mapId);
+      if (layerId) {
+        panelLayerRef.current = layerId;
+        const ls = window.hexmapGetLayers?.() || [];
+        const i = ls.findIndex(l => l.id === layerId);
+        if (i >= 0) { window.hexmapSwitchLayer?.(i); window.hexmapFit?.(); }
+      }
+      return true;
+    };
+    return () => { window.__docShowHexMap = null; };
+  }, []);
+
+  const setHexMap = (mapId) => { setMeta(m => ({ ...m, hexmapId: mapId || undefined })); setHexNotice(false); if (loadedRef.current) setStatus('dirty'); };
+
+  const extensions = useMemo(() => docExtensions(() => libraryRef.current,
+    'Start writing… Type @ to link a creature, item, spell, dungeon or anything else in your library. Type #0142 to link a hex.', {
+      getHexMap: () => {
+        if (hexMapRef.current) return hexMapRef.current;
+        if (loneMapRef.current) { const m = loneMapRef.current; hexMapRef.current = m; setMeta(x => ({ ...x, hexmapId: m.id })); return m; }
+        return null;
+      },
+      onNeedMap: () => setHexNotice(true),
+    }), []);
   const [owner, setOwner] = useState(null);          // the dungeon this key belongs to
   const attach = searchParams.get('attach');           // "battlemap:<id>" — open or create that dungeon's key
   useEffect(() => {
@@ -69,7 +178,7 @@ export default function DocumentPage() {
   const updateOutline = useCallback((ed) => {
     const out = [];
     ed.state.doc.descendants((node, pos) => {
-      if (node.type.name === 'heading') out.push({ level: node.attrs.level, text: node.textContent || 'Untitled heading', pos });
+      if (node.type.name === 'heading') out.push({ level: node.attrs.level, text: node.textContent || 'Untitled heading', pos, place: node.attrs.place || null });
     });
     setOutline(out);
   }, []);
@@ -83,6 +192,41 @@ export default function DocumentPage() {
     onCreate: ({ editor: ed }) => updateOutline(ed),
   });
 
+  // ── Page count ── lay the document out as it prints (in a hidden copy) and count pages
+  const PAPER = { letter: { label: 'Letter', w: 6.5, h: 9 }, a4: { label: 'A4', w: 6.3, h: 9.7 } }; // printable area in inches (1in margins)
+  const [paper, setPaper] = useState(() => { try { return localStorage.getItem('hx_doc_paper') || 'letter'; } catch { return 'letter'; } });
+  const [pages, setPages] = useState(null);
+  useEffect(() => {
+    try { localStorage.setItem('hx_doc_paper', paper); } catch { /* storage unavailable */ }
+    // Printing uses the same paper size
+    let style = document.getElementById('doc-page-size');
+    if (!style) { style = document.createElement('style'); style.id = 'doc-page-size'; document.head.appendChild(style); }
+    style.textContent = `@page { size: ${paper === 'a4' ? 'A4' : 'letter'}; margin: 1in; }`;
+    const page = document.querySelector('.doc-page .doc-body');
+    if (!page) return;
+    let timer = null;
+    const measure = () => {
+      const src = document.querySelector('.doc-page .doc-body');
+      if (!src) return;
+      const { w, h } = PAPER[paper];
+      const box = document.createElement('div');
+      box.className = 'doc-printlike';
+      box.style.width = `${w * 96}px`;
+      const copy = src.cloneNode(true);
+      copy.removeAttribute('contenteditable');
+      box.appendChild(copy);
+      document.body.appendChild(box);
+      const height = box.scrollHeight;
+      box.remove();
+      setPages(Math.max(1, Math.ceil(height / (h * 96))));
+    };
+    const later = () => { clearTimeout(timer); timer = setTimeout(measure, 700); };
+    const ro = new ResizeObserver(later);   // typing, embeds and maps loading all change the height
+    ro.observe(page);
+    later();
+    return () => { ro.disconnect(); clearTimeout(timer); };
+  }, [paper, editor, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Load
   useEffect(() => {
     if (!editor) return;
@@ -92,33 +236,100 @@ export default function DocumentPage() {
     getById(contentId).then(item => {
       if (!live || !item) { loadedRef.current = true; return; }
       setId(item.id);
+      loadedAtRef.current = item.updatedAt;
+      setConflict(null);
+      myAccess(item).then(a => { if (!live) return; setAccess(a); if (a === 'view') setMode('read'); });
       setName(item.name || 'Untitled Document');
-      setMeta({ attachedTo: item.data?.attachedTo, role: item.data?.role });
-      editor.commands.setContent(item.data?.doc || '', { emitUpdate: false });
+      setMeta({ attachedTo: item.data?.attachedTo, role: item.data?.role, hexmapId: item.data?.hexmapId });
+      editor.commands.setContent(item.data?.doc || item.data?.html || '', { emitUpdate: false });
+      const wasArticle = item.type === 'article';
       updateOutline(editor);
-      setStatus('saved');
       loadedRef.current = true;
+      setStatus(wasArticle ? 'dirty' : 'saved');   // an old article is saved straight back as a document
+      // Opened from a hex map's "Mentioned in" list: show where that hex is written about
+      const hx = hexParamRef.current;
+      if (hx) setTimeout(() => {
+        const el = document.querySelector(`.doc-body .doc-hex[data-id="${CSS.escape(hx)}"]`);
+        if (!el) return;
+        el.scrollIntoView({ block: 'center' });
+        el.classList.add('flash');
+        setTimeout(() => el.classList.remove('flash'), 2600);
+      }, 350);
     });
     return () => { live = false; };
   }, [editor, contentId, updateOutline]);
 
-  useEffect(() => { editor?.setEditable(mode === 'edit'); }, [editor, mode]);
+  useEffect(() => { if (access === 'view' && mode === 'edit') setMode('read'); }, [access, mode]);
+  useEffect(() => { editor?.setEditable(mode === 'edit' && access !== 'view'); }, [editor, mode, access]);
 
-  // Autosave, like a Google Doc
-  const save = useCallback(async () => {
+  // Autosave, like a Google Doc. A save only goes through if nobody else has
+  // saved since this copy was loaded; otherwise you choose whose version to keep.
+  const save = useCallback(async (force) => {
     if (!editor) return;
     setStatus('saving');
     try {
-      await upsert({ id, type: 'document', name: name.trim() || 'Untitled Document',
-        data: { ...(meta.attachedTo ? { attachedTo: meta.attachedTo, role: meta.role } : {}), doc: editor.getJSON(), words: editor.storage.characterCount?.words?.() ?? 0 } });
+      const doc = editor.getJSON();
+      const res = await saveIfUnchanged({ id, type: 'document', name: name.trim() || 'Untitled Document',
+        linkedIds: docLinkedIds(doc, meta),
+        data: { ...(meta.attachedTo ? { attachedTo: meta.attachedTo, role: meta.role } : {}), ...(meta.hexmapId ? { hexmapId: meta.hexmapId } : {}), doc, words: editor.storage.characterCount?.words?.() ?? 0 } },
+        force === true ? null : loadedAtRef.current);
+      if (res.conflict) { setConflict(res.conflict); setStatus('conflict'); return; }
+      loadedAtRef.current = res.item.updatedAt;
+      roomRef.current?.saved(res.item.updatedAt);
+      setConflict(null);
       setStatus('saved');
       if (!contentId) setSearchParams({ id }, { replace: true });
     } catch (e) {
-      setStatus(/check constraint|type_check/i.test(e.message || '') ? 'needs-migration' : 'error');
+      setStatus(/check constraint|type_check/i.test(e.message || '') ? 'needs-migration' : /permission|row-level security/i.test(e.message || '') ? 'no-permission' : 'error');
     }
   }, [editor, id, name, contentId, setSearchParams, meta]);
+
+  // Someone else saved: take their version (yours is dropped), or keep yours (theirs is overwritten)
+  const takeTheirs = useCallback((item) => {
+    if (!editor || !item) return;
+    loadedRef.current = false;
+    loadedAtRef.current = item.updatedAt;
+    setName(item.name || 'Untitled Document');
+    setMeta(m => ({ ...m, hexmapId: item.data?.hexmapId }));
+    const sel = editor.state.selection.from;
+    editor.commands.setContent(item.data?.doc || '', { emitUpdate: false });
+    try { editor.commands.setTextSelection(Math.min(sel, editor.state.doc.content.size - 1)); } catch { /* past the end */ }
+    updateOutline(editor);
+    loadedRef.current = true;
+    setConflict(null);
+    setStatus('saved');
+  }, [editor, updateOutline]);
+  const keepMine = () => { setConflict(null); save(true); };
+
+  // Who else has this open; pick up their saves while you have no changes of your own
+  const [people, setPeople] = useState([]);
+  const [lastSaver, setLastSaver] = useState(null);
+  const roomRef = useRef(null);
+  const statusRef = useRef(status);
+  statusRef.current = status;
   useEffect(() => {
-    if (status !== 'dirty') return;
+    if (!contentId) return undefined;
+    let room = null, live = true;
+    myEmail().then(email => {
+      if (!live) return;
+      room = joinItemRoom(contentId, { email, editing: false }, {
+        onPeople: list => live && setPeople(list),
+        onSaved: ({ email: who, updatedAt }) => {
+          if (!live || !updatedAt || updatedAt === loadedAtRef.current) return;
+          setLastSaver(who || 'Someone');
+          if (statusRef.current !== 'saved') return;        // your own edits: the next save will ask
+          invalidateItem(contentId);
+          getById(contentId).then(item => { if (live && item && statusRef.current === 'saved') takeTheirs(item); });
+        },
+      });
+      roomRef.current = room;
+    });
+    return () => { live = false; room?.leave(); roomRef.current = null; setPeople([]); };
+  }, [contentId, takeTheirs]);
+  useEffect(() => { roomRef.current?.update({ editing: mode === 'edit' }); }, [mode, people.length]);
+  useEffect(() => { if (!lastSaver) return undefined; const t = setTimeout(() => setLastSaver(null), 6000); return () => clearTimeout(t); }, [lastSaver]);
+  useEffect(() => {
+    if (status !== 'dirty' || access === 'view') return;
     const t = setTimeout(save, 1200);
     return () => clearTimeout(t);
   }, [status, save]);
@@ -132,6 +343,7 @@ export default function DocumentPage() {
     const l = linkFromEvent(e);
     clearTimeout(hoverTimer.current);
     if (!l) return;
+    if (l.kind === 'hex') showHexOnPanel(l.id);
     hoverTimer.current = setTimeout(() => {
       const r = l.el.getBoundingClientRect();
       setHover({ id: l.id, kind: l.kind, label: l.label, x: Math.min(r.left, window.innerWidth - 420), y: r.bottom + 6, below: r.bottom < window.innerHeight * 0.55, top: r.top });
@@ -157,6 +369,221 @@ export default function DocumentPage() {
   };
   const openDoc = (docId) => { setPinned(null); setHover(null); setSearchParams({ id: docId }); };
 
+  // Item editors open in a drawer beside the page (dungeons get a new tab: they need the room)
+  useEffect(() => {
+    window.__docOpenEditor = (kind, itemId) => {
+      if (kind === 'battlemap' || kind === 'document' || kind === 'hexmap') return false;
+      setDrawer({ kind, id: itemId });
+      return true;
+    };
+    return () => { window.__docOpenEditor = null; };
+  }, []);
+  const closeDrawer = () => { if (drawer) invalidateItem(drawer.id); setDrawer(null); };
+
+  // Put an embed after the current selection — never in place of a selected embed
+  function insertEmbed(attrs) {
+    const at = editor.state.selection.to;
+    const list = Array.isArray(attrs) ? attrs : [attrs];
+    editor.chain().focus().insertContentAt(at, list.map(a => ({ type: 'entryEmbed', attrs: a }))).run();
+  }
+
+  // A dungeon with several levels: one level, all together, or one map per level
+  // Dungeons (levels) and hex maps (layers): ask which parts to show when there's more than one
+  async function pickMap(it) {
+    const item = await getById(it.id);
+    const levels = it.type === 'hexmap'
+      ? (item?.data?.layers || []).filter(l => (l.hexes || []).length || (l.routes || []).length)
+      : item?.data?.levels || [];
+    if (levels.length <= 1) { insertEmbed({ id: it.id, kind: it.type, label: it.name }); setPicker(null); return; }
+    setPickLevels({ item, levels, kind: it.type });
+  }
+  function insertLevels(choice) {
+    const { item, levels, kind } = pickLevels;
+    const base = { id: item.id, kind, label: item.name };
+    if (choice === 'all') insertEmbed(base);
+    else if (choice === 'each') insertEmbed(levels.map(l => ({ ...base, layer: l.id })));
+    else insertEmbed({ ...base, layer: choice });
+    setPickLevels(null); setPicker(null);
+  }
+
+  async function createAndEmbed(kind) {
+    const def = CREATABLE[kind];
+    setInsertOpen(false);
+    const name = prompt(`Name for the new ${def.label.toLowerCase()}`, `New ${def.label}`);
+    if (name === null) return;
+    const newId = crypto.randomUUID();
+    try {
+      await upsert({ id: newId, type: kind, name: name.trim() || `New ${def.label}`, data: def.data() });
+    } catch (e) {
+      alert(/check constraint|type_check/i.test(e.message || '') ? 'Your database doesn’t allow this type yet: run the latest migration in db/supabase/schema.sql.' : e.message);
+      return;
+    }
+    getLibraryList(true).then(list => { libraryRef.current = list; setLibrary(list); });
+    insertEmbed({ id: newId, kind, label: name.trim() || `New ${def.label}` });
+    if (def.newTab) window.open(openPath(kind, newId), '_blank');
+    else setDrawer({ kind, id: newId });
+  }
+
+  // ── Outline ── chapters (Heading 1) with their sections (Heading 2); Heading 3
+  // stays out to keep it tidy. Chapters fold up, and the section you're reading
+  // is highlighted as you scroll.
+  const outlineRef = useRef(null);
+  const stickyRef = useRef(null);
+  const [stickyH, setStickyH] = useState(120);
+  const [activePos, setActivePos] = useState(null);
+  const [folded, setFolded] = useState(() => new Set());   // chapter titles folded up
+  // Settlement and dungeon headings show at any level; the filter lists just one kind
+  const [placeFilter, setPlaceFilter] = useState(null);
+  const placeCounts = Object.fromEntries(Object.keys(PLACE_KINDS).map(k => [k, outline.filter(h => h.place === k).length]));
+  const anyPlaces = Object.values(placeCounts).some(Boolean);
+  useEffect(() => { if (placeFilter && !placeCounts[placeFilter]) setPlaceFilter(null); }, [placeFilter, placeCounts[placeFilter]]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = outline.filter(h => h.level <= 2 || h.place);
+  useEffect(() => {
+    const el = stickyRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setStickyH(Math.round(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [editor]);
+  useEffect(() => {
+    if (!editor) return;
+    let frame = 0;
+    const find = () => {
+      frame = 0;
+      const top = stickyRef.current?.getBoundingClientRect().bottom || 0;
+      const line = top + Math.min(160, (window.innerHeight - top) * 0.3);   // a heading this far down counts as "where you are"
+      let cur = null;
+      for (const h of shown) {
+        let dom = null;
+        try { dom = editor.view.nodeDOM(h.pos); } catch { /* stale position */ }
+        if (!dom?.getBoundingClientRect) continue;
+        if (dom.getBoundingClientRect().top <= line) cur = h.pos; else break;
+      }
+      setActivePos(cur);
+    };
+    const onScroll = e => {
+      if (e?.target && outlineRef.current?.contains?.(e.target)) return;   // scrolling the outline itself
+      if (!frame) frame = setTimeout(find, 60);
+    };
+    find();
+    document.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    window.addEventListener('resize', onScroll);
+    return () => { document.removeEventListener('scroll', onScroll, { capture: true }); window.removeEventListener('resize', onScroll); clearTimeout(frame); };
+  }, [editor, outline]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // Keep the highlighted entry in view inside the outline itself
+  useEffect(() => {
+    const box = outlineRef.current;
+    const el = box?.querySelector('.doc-outline-item.active, .doc-outline-item.has-active');
+    if (!box || !el) return;
+    const b = box.getBoundingClientRect(), r = el.getBoundingClientRect();
+    if (r.top < b.top + 30) box.scrollTop -= (b.top + 30 - r.top);
+    else if (r.bottom > b.bottom - 10) box.scrollTop += (r.bottom - b.bottom + 10);
+  }, [activePos, folded, placeFilter]);
+  const toggleFold = (title) => setFolded(f => { const n = new Set(f); n.has(title) ? n.delete(title) : n.add(title); return n; });
+  // Group: [{ head (H1 or a loose H2), children: [H2…] }]
+  const outlineGroups = [];
+  for (const h of shown) {
+    if (h.level === 1 || !outlineGroups.length || outlineGroups[outlineGroups.length - 1].head.level !== 1) outlineGroups.push({ head: h, children: [] });
+    else outlineGroups[outlineGroups.length - 1].children.push(h);
+  }
+  const anyChapters = outlineGroups.some(g => g.head.level === 1);
+  const allFolded = anyChapters && outlineGroups.some(g => g.children.length) && outlineGroups.filter(g => g.children.length).every(g => folded.has(g.head.text));
+
+  // Hexes this document links to on the panel's map → pins on every layer
+  const docDoc = editor?.state.doc;
+  const panelPins = useMemo(() => {
+    if (!docDoc || !mapItem) return [];
+    const seen = new Set();
+    docDoc.descendants(n => { if (n.type.name === 'hexRef' && n.attrs.map === mapItem.id) seen.add(n.attrs.q + ',' + n.attrs.r); });
+    const layerIds = (mapItem.data?.layers || [{ id: 'legacy' }]).map(l => l.id);
+    return [...seen].flatMap(k => { const [q, r] = k.split(',').map(Number); return layerIds.map(layerId => ({ id: `${layerId}:${k}`, layerId, q, r, color: '#c9a84c' })); });
+  }, [docDoc, mapItem]);
+  const onPanelHex = info => {
+    if (!mapItem || !editor) return;
+    const code = hexCode(mapOrigin(mapItem.data), info.q, info.r);
+    if (mode === 'edit') {
+      linkHexAtCursor(info.q, info.r);
+      setPanelNote(`Linked hex ${code}.`);
+      return;
+    }
+    const el = document.querySelector(`.doc-body .doc-hex[data-id="${CSS.escape(`${mapItem.id}:${info.q},${info.r}`)}"]`);
+    if (!el) { setPanelNote(`Hex ${code} isn't mentioned in this document.`); return; }
+    setPanelNote(`Hex ${code}`);
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 2600);
+  };
+  // Hovering a hex link in the text points to it on the panel's map
+  const [panelMarker, setPanelMarker] = useState(null);
+  const showHexOnPanel = id => {
+    if (!mapOpen || !mapItem) return;
+    const [map, qr] = String(id).split(':');
+    if (map !== mapItem.id) return;
+    const [q, r] = qr.split(',').map(Number);
+    const layerId = panelLayerRef.current || mapItem.data?.layers?.[0]?.id;
+    setPanelMarker({ layerId, q, r });
+    if (mapEditing) postToMapEditor({ type: 'hexmap-focus', q, r });
+    else focusHex(layerId, q, r);
+  };
+
+  // ── The hex you're writing about ── the hex link in your line, or else the
+  // one in this section's heading (or the line just under it)
+  const curHex = editor ? hexAtCursor(editor.state) : null;
+  const curKey = curHex ? `${curHex.map}:${curHex.q},${curHex.r}` : '';
+  const [biomes, setBiomes] = useState({});
+  useEffect(() => { loadBiomes().then(setBiomes); }, []);
+  const curOnPanel = !!(curHex && mapItem && curHex.map === mapItem.id);
+  const curCode = !curHex ? '' : curOnPanel ? hexCode(mapOrigin(mapItem.data), curHex.q, curHex.r)
+    : hexMapRef.current?.id === curHex.map ? hexCode(hexMapRef.current.origin, curHex.q, curHex.r) : curHex.code;
+  const curDetails = curOnPanel ? hexDetails(mapItem.data, curHex.q, curHex.r) : [];
+  const curLayer = curDetails.find(d => d.layerId === panelLayerRef.current) || curDetails[0] || null;
+  const curTerrain = curLayer?.biome ? (biomes[curLayer.biome]?.label || curLayer.biome) : null;
+
+  // Edit the map right in the panel (the full map editor, in a frame)
+  const [mapEditing, setMapEditing] = useState(null);   // the editor's address while open
+  const [editPick, setEditPick] = useState(null);       // a hex picked in that editor: { q, r }
+  const mapFrameRef = useRef(null);
+  const postToMapEditor = msg => mapFrameRef.current?.contentWindow?.postMessage(msg, window.location.origin);
+  const startMapEditing = () => {
+    if (!mapItem) return;
+    setEditPick(null);
+    setMapEditing(`${openPath('hexmap', mapItem.id)}${curOnPanel ? `&hex=${curHex.q},${curHex.r}` : ''}&embed=1`);
+  };
+  const stopMapEditing = () => {
+    let unsaved = false;
+    try { unsaved = !!mapFrameRef.current?.contentWindow?.hexmapHasUnsaved?.(); } catch { /* frame gone */ }
+    if (unsaved && !window.confirm('The map has changes you haven’t saved. Close the map editor and lose them?')) return;
+    setMapEditing(null); setEditPick(null);
+  };
+  useEffect(() => { if (!mapOpen || !mapItem) { setMapEditing(null); setEditPick(null); } }, [mapOpen, mapItem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const onMsg = e => {
+      if (e.origin !== window.location.origin || e.data?.type !== 'hexmap-hex-selected') return;
+      if (e.source !== mapFrameRef.current?.contentWindow) return;
+      setEditPick({ q: e.data.q, r: e.data.r });
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  // Follow the cursor: mark and centre the hex this part of the document is about
+  useEffect(() => {
+    if (!mapOpen || !mapItem) return;
+    if (!curOnPanel) { setPanelMarker(null); return; }
+    const layerId = curLayer?.layerId || panelLayerRef.current || mapItem.data?.layers?.[0]?.id;
+    setPanelMarker({ layerId, q: curHex.q, r: curHex.r });
+    if (mapEditing) { postToMapEditor({ type: 'hexmap-focus', q: curHex.q, r: curHex.r }); setEditPick(null); }
+    else focusHex(layerId, curHex.q, curHex.r);
+  }, [curKey, mapOpen, mapItem?.id, !!mapEditing]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const linkHexAtCursor = (q, r) => {
+    if (!mapItem || !editor) return;
+    const code = hexCode(mapOrigin(mapItem.data), q, r);
+    if (!meta.hexmapId) setHexMap(mapItem.id);
+    editor.chain().focus().insertContent([{ type: 'hexRef', attrs: { map: mapItem.id, q, r, code } }, { type: 'text', text: ' ' }]).run();
+    return code;
+  };
+
   const goTo = pos => {
     if (!editor) return;
     const dom = editor.view.nodeDOM(pos);
@@ -172,23 +599,126 @@ export default function DocumentPage() {
     <button className={`doc-tb${active ? ' active' : ''}`} title={title} disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={on}>{children}</button>
   );
   const inTable = ed.isActive('table');
-  const embedChoices = picker !== null ? library.filter(i => EMBED_KINDS.has(i.type) && i.name.toLowerCase().includes(picker.toLowerCase())).slice(0, 30) : [];
+  const inOrdered = ed.isActive('orderedList');
+
+  // The numbered list the cursor is in: { node, pos, depth }
+  const currentList = () => {
+    const { $from } = ed.state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      if ($from.node(d).type.name === 'orderedList') return { node: $from.node(d), pos: $from.before(d), depth: d };
+    }
+    return null;
+  };
+  // Link this list into another list's numbering chain (it numbers on from it, and
+  // keeps doing so as items are added or removed); other lists are unaffected.
+  const continueFrom = (target) => {
+    const cur = currentList();
+    if (!cur || !target) return;
+    let series = target.node.attrs.series;
+    const chain = ed.chain().focus();
+    if (!series) {
+      series = crypto.randomUUID().slice(0, 8);
+      chain.command(({ tr }) => { tr.setNodeMarkup(target.pos, undefined, { ...target.node.attrs, series }); return true; });
+    }
+    chain.command(({ tr }) => {
+      const node = tr.doc.nodeAt(cur.pos);
+      if (node) tr.setNodeMarkup(cur.pos, undefined, { ...node.attrs, series });
+      return true;
+    }).run();
+    setContinueOpen(false);
+  };
+  const stopContinuing = () => {
+    ed.chain().focus().updateAttributes('orderedList', { series: null, start: 1 }).run();
+    setContinueOpen(false);
+  };
+  const restartNumbering = () => {
+    const cur = currentList();
+    const v = prompt('Start this list at', String(cur?.node.attrs.start || 1));
+    if (v === null) return;
+    const n = Math.max(0, parseInt(v, 10) || 1);
+    ed.chain().focus().updateAttributes('orderedList', { start: n, series: null }).run();
+  };
+  // "1. Entrance" list → headings "1. Entrance" with each item's other text beneath
+  const listToHeadings = () => {
+    const cur = currentList();
+    if (!cur) return;
+    const start = cur.node.attrs.start || 1;
+    const out = [];
+    cur.node.forEach((item, _o, i) => {
+      const parts = item.toJSON().content || [];
+      const [first, ...rest] = parts;
+      const inline = first?.type === 'paragraph' ? (first.content || []) : [];
+      out.push({ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: `${start + i}. ` }, ...inline] });
+      out.push(...(first && first.type !== 'paragraph' ? [first] : []), ...rest);
+    });
+    // Somewhere to keep typing if the list was the last thing in the document
+    if (cur.pos + cur.node.nodeSize >= ed.state.doc.content.size) out.push({ type: 'paragraph' });
+    ed.chain().focus().insertContentAt({ from: cur.pos, to: cur.pos + cur.node.nodeSize }, out).run();
+  };
+  const embedChoices = picker !== null ? library.filter(i => EMBED_KINDS.has(i.type) && (pickKind === 'all' || i.type === pickKind || (pickKind === 'maps' && (i.type === 'battlemap' || i.type === 'hexmap')))
+    && i.name.toLowerCase().includes(picker.toLowerCase())).slice(0, 40) : [];
 
   return (
-    <div className="adv-root doc-root">
+    <div className="adv-root doc-root" style={{ '--nav-h': `${navH}px`, '--sticky-h': `${stickyH}px` }}>
+      {/* Title, Edit/Read, key bar and toolbar stay pinned while you scroll */}
+      <div className="doc-sticky" ref={stickyRef}>
       <div className="doc-header">
-        <input className="doc-title" value={name} onChange={e => { setName(e.target.value); setStatus('dirty'); }} placeholder="Untitled Document" />
+        <input className="doc-title" value={name} readOnly={access === 'view'} onChange={e => { setName(e.target.value); setStatus('dirty'); }} placeholder="Untitled Document" />
         <span className={`doc-status ${status}`}>
-          {status === 'saving' ? 'Saving…' : status === 'dirty' ? 'Unsaved changes' : status === 'error' ? 'Couldn’t save' : status === 'needs-migration'
+          {status === 'saving' ? 'Saving…' : status === 'dirty' ? 'Unsaved changes' : status === 'error' ? 'Couldn’t save' : status === 'conflict' ? 'Not saved — see above'
+            : status === 'no-permission' ? 'Couldn’t save: you can only view this' : status === 'needs-migration'
             ? 'Couldn’t save: run the "documents" migration in db/supabase/schema.sql first' : 'All changes saved'}
         </span>
         <span className="adv-muted">{ed.storage.characterCount?.words?.() ?? 0} words</span>
+        {pages != null && (
+          <button className="doc-pages" title={`About ${pages} page${pages === 1 ? '' : 's'} printed on ${PAPER[paper].label} paper with 1-inch margins. Click to print.`}
+            onClick={() => window.print()}>≈ {pages} page{pages === 1 ? '' : 's'} · Print</button>
+        )}
+        {mode === 'edit' && (
+          <select className="doc-paper" value={meta.hexmapId || ''} onChange={e => setHexMap(e.target.value)}
+            title="The hex map that hex numbers like #0142 in this document point at">
+            <option value="">Hex map: none</option>
+            {hexMaps.map(m => <option key={m.id} value={m.id}>Hex map: {m.name}</option>)}
+          </select>
+        )}
+        <select className="doc-paper" value={paper} onChange={e => setPaper(e.target.value)} title="Paper size for the page count and printing">
+          {Object.entries(PAPER).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </select>
         <span style={{ flex: 1 }} />
-        <div className="adv-seg">
-          <button className={mode === 'edit' ? 'active' : ''} onClick={() => setMode('edit')}>Edit</button>
-          <button className={mode === 'read' ? 'active' : ''} onClick={() => setMode('read')}>Read</button>
-        </div>
+        {curHex && !mapOpen && (
+          <button className="doc-curhex" onClick={() => setMapOpen(true)} title="The hex this part of the document is about — click to see it on the map">
+            {mode === 'edit' ? 'Writing about' : 'About'} <b>⬡{curCode}</b>
+          </button>
+        )}
+        <button className={`doc-pages${mapOpen ? ' on' : ''}`} onClick={() => setMapOpen(o => !o)}
+          title="Show a hex map beside the page while you write">⬡ Map beside page</button>
+        {people.length > 0 && (
+          <span className="doc-people" title={people.map(p => `${p.sameUser ? 'You, in another tab' : p.email}${p.editing ? ' (editing)' : ''}`).join('\n')}>
+            {people.slice(0, 4).map(p => (
+              <span key={p.email} className={`doc-person${p.editing ? ' editing' : ''}`}>{p.sameUser ? 'You' : (p.email[0] || '?').toUpperCase()}</span>
+            ))}
+            <span className="doc-people-label">{people.length === 1 ? (people[0].sameUser ? 'Open in another tab' : `${people[0].email.split('@')[0]} is here`) : `${people.length} others here`}</span>
+          </span>
+        )}
+        {access === 'owner' && contentId && <button className="adv-btn small" onClick={() => setShareOpen(true)} title="Let other people view or edit this document">Share</button>}
+        {access === 'view'
+          ? <span className="doc-viewonly" title="The owner shared this with you to read">View only</span>
+          : (
+            <div className="adv-seg">
+              <button className={mode === 'edit' ? 'active' : ''} onClick={() => setMode('edit')}>Edit</button>
+              <button className={mode === 'read' ? 'active' : ''} onClick={() => setMode('read')}>Read</button>
+            </div>
+          )}
       </div>
+
+      {conflict && (
+        <div className="doc-conflict">
+          <span><b>{conflict.updatedBy || 'Someone else'}</b> saved a newer version while you were editing, so your changes haven’t been saved yet.</span>
+          <button className="adv-btn small" onClick={() => takeTheirs(conflict)} title="Your unsaved changes since then are dropped">Use their version</button>
+          <button className="adv-btn small primary" onClick={keepMine} title="Their changes are replaced by yours">Keep mine</button>
+        </div>
+      )}
+      {!conflict && lastSaver && <div className="doc-savednote">{lastSaver} saved changes{status === 'saved' ? ' — showing them now' : ''}.</div>}
 
       {owner && (() => {
         const markers = dungeonMarkers(owner.data);
@@ -222,6 +752,14 @@ export default function DocumentPage() {
           <select className="doc-style" value={style} onChange={e => setStyle(e.target.value)}>
             {STYLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
+          {ed.isActive('heading') && (
+            <select className={`doc-style doc-placesel${ed.getAttributes('heading').place ? ' set' : ''}`} value={ed.getAttributes('heading').place || ''}
+              title="Mark this heading as a settlement or a dungeon — it shows in the outline"
+              onChange={e => ed.chain().focus().updateAttributes('heading', { place: e.target.value || null }).run()}>
+              <option value="">Heading type…</option>
+              {Object.entries(PLACE_KINDS).map(([k, v]) => <option key={k} value={k}>{v.icon} {v.label}</option>)}
+            </select>
+          )}
           <span className="doc-sep" />
           <Btn title="Bold (Ctrl+B)" active={ed.isActive('bold')} on={() => ed.chain().focus().toggleBold().run()}><b>B</b></Btn>
           <Btn title="Italic (Ctrl+I)" active={ed.isActive('italic')} on={() => ed.chain().focus().toggleItalic().run()}><i>I</i></Btn>
@@ -239,9 +777,50 @@ export default function DocumentPage() {
           ))}
           <span className="doc-sep" />
           <Btn title="Link something from your library (or just type @)" on={() => ed.chain().focus().insertContent('@').run()}>@ Link</Btn>
-          <Btn title="Embed a creature, item or spell stat block" on={() => setPicker('')}>▤ Stat block</Btn>
+          <span className="doc-insert">
+            <Btn title="Embed or create creatures, items, spells, encounter tables, dungeons and more" active={insertOpen} on={() => setInsertOpen(o => !o)}>＋ Insert ▾</Btn>
+            {insertOpen && (
+              <div className="doc-insert-menu" onMouseLeave={() => setInsertOpen(false)}>
+                <button onMouseDown={e => e.preventDefault()} onClick={() => { setInsertOpen(false); setPickKind('all'); setPicker(''); }}>
+                  Embed from your library…<span className="adv-muted">creature, table, dungeon…</span>
+                </button>
+                <div className="doc-insert-head">Create new</div>
+                {Object.entries(CREATABLE).map(([k, v]) => (
+                  <button key={k} onMouseDown={e => e.preventDefault()} onClick={() => createAndEmbed(k)}>{v.label}{v.newTab ? <span className="adv-muted">opens in a new tab</span> : null}</button>
+                ))}
+              </div>
+            )}
+          </span>
+          <Btn title="Put a dungeon or hex map in the page" on={() => { setPickKind('maps'); setPicker(''); }}>🗺 Insert map</Btn>
           <Btn title="Insert a table" on={() => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}>▦ Table</Btn>
           <Btn title="Horizontal line" on={() => ed.chain().focus().setHorizontalRule().run()}>―</Btn>
+          {inOrdered && (
+            <>
+              <span className="doc-sep" />
+              <span className="doc-insert">
+                <Btn title="Number on from an earlier list (other lists are left alone)" active={continueOpen} on={() => setContinueOpen(o => !o)}>Continue numbering ▾</Btn>
+                {continueOpen && (() => {
+                  const cur = currentList();
+                  const earlier = numberedLists(ed.state.doc).filter(l => cur && l.pos < cur.pos);
+                  const linked = cur?.node.attrs.series;
+                  return (
+                    <div className="doc-insert-menu" onMouseLeave={() => setContinueOpen(false)}>
+                      {!earlier.length && <div className="doc-insert-head" style={{ borderTop: 'none' }}>No earlier numbered lists</div>}
+                      {earlier.map(l => (
+                        <button key={l.pos} onMouseDown={e => e.preventDefault()} onClick={() => continueFrom(l)}>
+                          <span>{linked && l.node.attrs.series === linked ? '✓ ' : ''}{l.node.attrs.start || 1}. {l.label}</span>
+                          <span className="adv-muted">{l.node.childCount} item{l.node.childCount === 1 ? '' : 's'}{l.node.attrs.series ? ' · in a chain' : ''}</span>
+                        </button>
+                      ))}
+                      {linked && <button onMouseDown={e => e.preventDefault()} onClick={stopContinuing}><span>Stop continuing</span><span className="adv-muted">this list starts again at 1</span></button>}
+                    </div>
+                  );
+                })()}
+              </span>
+              <Btn title="Start this list at a number of your choice" on={restartNumbering}>Restart at…</Btn>
+              <Btn title="Turn each item into a numbered heading (“1. Entrance”), with the item’s other text beneath — headings link to dungeon markers" on={listToHeadings}>Make room headings</Btn>
+            </>
+          )}
           {inTable && (
             <>
               <span className="doc-sep" />
@@ -254,29 +833,148 @@ export default function DocumentPage() {
           )}
         </div>
       )}
+      {hexNotice && mode === 'edit' && (
+        <div className="doc-hexnotice">
+          To turn hex numbers like #0142 into links, choose which hex map this document is about:
+          <select value="" onChange={e => setHexMap(e.target.value)}>
+            <option value="">Choose a hex map…</option>
+            {hexMaps.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+          <span className="adv-muted">Then type the number again.</span>
+          <button className="adv-btn small" onClick={() => setHexNotice(false)}>×</button>
+        </div>
+      )}
 
-      <div className={`doc-layout${pinned ? ' with-panel' : ''}`}>
-        <nav className="doc-outline">
-          <div className="doc-outline-title">Outline</div>
-          {!outline.length && <div className="adv-muted">Headings you add appear here.</div>}
-          {outline.map((h, i) => (
-            <button key={i} className={`doc-outline-item lvl${h.level}`} onClick={() => goTo(h.pos)}>{h.text}</button>
+      </div>
+
+      <div className={`doc-layout${pinned || mapOpen ? ' with-panel' : ''}${mapOpen ? ' with-map' : ''}${mapOpen && mapEditing ? ' map-editing' : ''}`}>
+        <div className="doc-outline" ref={outlineRef} role="navigation" aria-label="Outline">
+          <div className="doc-outline-title">
+            Outline
+            {!placeFilter && anyChapters && outlineGroups.some(g => g.children.length) && (
+              <button className="doc-outline-foldall" title={allFolded ? 'Show every section' : 'Show chapters only'}
+                onClick={() => setFolded(allFolded ? new Set() : new Set(outlineGroups.filter(g => g.children.length).map(g => g.head.text)))}>
+                {allFolded ? 'Expand all' : 'Collapse all'}
+              </button>
+            )}
+          </div>
+          {anyPlaces && (
+            <div className="doc-outline-filter">
+              <button className={!placeFilter ? 'on' : ''} onClick={() => setPlaceFilter(null)}>All</button>
+              {Object.entries(PLACE_KINDS).filter(([k]) => placeCounts[k]).map(([k, v]) => (
+                <button key={k} className={`${placeFilter === k ? 'on' : ''} place-${k}`} onClick={() => setPlaceFilter(f => (f === k ? null : k))}
+                  title={`Show only ${v.plural.toLowerCase()}`}>{v.icon} {placeCounts[k]}</button>
+              ))}
+            </div>
+          )}
+          {!shown.length && <div className="adv-muted">Headings 1 and 2 you add appear here.</div>}
+          {placeFilter && outline.filter(h => h.place === placeFilter).map(h => (
+            <button key={h.pos} className={`doc-outline-item lvl2 place-${h.place}${h.pos === activePos ? ' active' : ''}`} title={h.text} onClick={() => goTo(h.pos)}>
+              <span className="doc-outline-place">{PLACE_KINDS[h.place].icon}</span>{h.text}
+            </button>
           ))}
-        </nav>
+          {!placeFilter && outlineGroups.map((g, gi) => {
+            const isFolded = folded.has(g.head.text);
+            const hiddenActive = isFolded && g.children.some(c => c.pos === activePos);
+            return (
+              <div key={gi} className={`doc-outline-group${g.head.level === 1 ? ' chapter' : ''}`}>
+                <div className="doc-outline-row">
+                  {g.children.length > 0
+                    ? <button className={`doc-outline-caret${isFolded ? ' folded' : ''}`} onClick={() => toggleFold(g.head.text)}
+                        title={isFolded ? 'Show sections' : 'Hide sections'}>▾</button>
+                    : anyChapters && <span className="doc-outline-caret-space" />}
+                  <button className={`doc-outline-item lvl${g.head.level}${g.head.pos === activePos ? ' active' : ''}${hiddenActive ? ' has-active' : ''}`}
+                    title={g.head.text} onClick={() => goTo(g.head.pos)}>
+                    {g.head.place && <span className={`doc-outline-place place-${g.head.place}`} title={PLACE_KINDS[g.head.place]?.label}>{PLACE_KINDS[g.head.place]?.icon}</span>}
+                    {g.head.text}
+                  </button>
+                  {isFolded && <span className="doc-outline-count" title={`${g.children.length} sections hidden`}>{g.children.length}</span>}
+                </div>
+                {!isFolded && g.children.map(c => (
+                  <button key={c.pos} className={`doc-outline-item lvl2 nested${c.level === 3 ? ' deep' : ''}${c.pos === activePos ? ' active' : ''}`}
+                    title={c.text} onClick={() => goTo(c.pos)}>
+                    {c.place && <span className={`doc-outline-place place-${c.place}`} title={PLACE_KINDS[c.place]?.label}>{PLACE_KINDS[c.place]?.icon}</span>}
+                    {c.text}
+                  </button>
+                ))}
+              </div>
+            );
+          })}
+        </div>
 
         <div className={`doc-page ${mode}`} onMouseOver={onMouseOver} onMouseOut={onMouseOut} onClick={onClick}>
           <EditorContent editor={ed} />
         </div>
 
-        {pinned && (
-          <aside className="doc-panel">
-            <div className="doc-panel-head">
-              <span className="adv-muted">{LINK_KINDS[pinned.kind]?.label}</span>
-              <span style={{ flex: 1 }} />
-              <button className="adv-btn small" onClick={() => setPinned(null)}>Close</button>
-            </div>
-            <LinkCard key={pinned.id} id={pinned.id} kind={pinned.kind} label={pinned.label} onOpenDoc={openDoc} />
-          </aside>
+        {(pinned || mapOpen) && (
+          <div className="doc-side">
+            {pinned && (
+              <aside className="doc-panel">
+                <div className="doc-panel-head">
+                  <span className="adv-muted">{pinned.kind === 'hex' ? 'Hex' : LINK_KINDS[pinned.kind]?.label}</span>
+                  <span style={{ flex: 1 }} />
+                  <button className="adv-btn small" onClick={() => setPinned(null)}>Close</button>
+                </div>
+                <LinkCard key={pinned.id} id={pinned.id} kind={pinned.kind} label={pinned.label} onOpenDoc={openDoc} />
+              </aside>
+            )}
+            {mapOpen && (
+              <section className="doc-mappanel">
+                <div className="doc-mappanel-head">
+                  <select value={panelMap || ''} onChange={e => { const v = e.target.value || null; if (!meta.hexmapId && v) setHexMap(v); setPanelMapId(v); }}
+                    title="Which hex map to show">
+                    {!panelMap && <option value="">Choose a hex map…</option>}
+                    {hexMaps.map(m => <option key={m.id} value={m.id}>{m.name}{m.id === meta.hexmapId ? ' (this document’s map)' : ''}</option>)}
+                  </select>
+                  <span style={{ flex: 1 }} />
+                  {mapItem && (mapEditing
+                    ? <button className="adv-btn small primary" onClick={stopMapEditing} title="Back to the plain map (save in the editor first)">Done editing</button>
+                    : <button className="adv-btn small" onClick={startMapEditing} title="Paint and link hexes right here, beside your writing">✎ Edit here</button>)}
+                  {mapItem && <button className="adv-btn small" onClick={() => window.open(openPath('hexmap', mapItem.id), '_blank')} title="Edit this map in a new tab">↗</button>}
+                  <button className="adv-btn small" onClick={() => { if (mapEditing) { stopMapEditing(); return; } setMapOpen(false); }}>Close</button>
+                </div>
+                {mapItem && (
+                  <div className={`doc-mappanel-here${curHex ? ' on' : ''}`}>
+                    {curHex ? (
+                      <>
+                        <span className="doc-mappanel-here-label">{mode === 'edit' ? 'Writing about' : 'This section'}</span>
+                        <b>⬡{curCode}</b>
+                        {curTerrain && <span>{curTerrain}{curDetails.length > 1 && curLayer ? ` (${curLayer.layerName})` : ''}</span>}
+                        {curOnPanel && !curDetails.length && <span className="doc-mappanel-warn">not painted yet</span>}
+                        {!curOnPanel && (
+                          <button className="adv-btn small" onClick={() => setPanelMapId(curHex.map)}>On another map — show it</button>
+                        )}
+                        {curHex.heading && <span className="doc-mappanel-here-head" title={curHex.heading}>· {curHex.heading}</span>}
+                      </>
+                    ) : (
+                      <span className="adv-muted">{mode === 'edit'
+                        ? 'This section has no hex yet. Type #0142, or click a hex on the map to link it at your cursor.'
+                        : 'This section isn’t tied to a hex.'}</span>
+                    )}
+                  </div>
+                )}
+                {mapItem && mapEditing && editPick && mode === 'edit' && !(curOnPanel && editPick.q === curHex.q && editPick.r === curHex.r) && (
+                  <div className="doc-mappanel-here pick">
+                    <span>Picked <b>⬡{hexCode(mapOrigin(mapItem.data), editPick.q, editPick.r)}</b></span>
+                    <button className="adv-btn small primary" onClick={() => { linkHexAtCursor(editPick.q, editPick.r); setEditPick(null); }}>Link it at my cursor</button>
+                    <button className="adv-btn small" onClick={() => setEditPick(null)}>×</button>
+                  </div>
+                )}
+                {mapItem && mapEditing ? (
+                  <iframe ref={mapFrameRef} key={mapItem.id} className="doc-mappanel-frame" title="Map editor" src={mapEditing} />
+                ) : mapItem ? (
+                  <HexmapView key={`${mapItem.id}:${mapItem.updatedAt}`} data={mapItem.data} numbers
+                    focus={curOnPanel ? { layerId: curLayer?.layerId || panelLayerRef.current, q: curHex.q, r: curHex.r } : null}
+                    layerId={panelLayerRef.current || undefined}
+                    pins={panelPins} marker={panelMarker} onHexClick={onPanelHex}
+                    onLayerChange={id => { panelLayerRef.current = id; }}
+                    overlayBelow={<div className="doc-mappanel-note">{panelNote || (mode === 'edit' ? 'Click a hex to link it where your cursor is.' : 'Click a hex to find it in the text.')}</div>} />
+                ) : (
+                  <div className="doc-mappanel-empty adv-muted">{hexMaps.length ? 'Choose a hex map to show here.' : 'You have no hex maps yet.'}</div>
+                )}
+              </section>
+            )}
+          </div>
         )}
       </div>
 
@@ -289,16 +987,53 @@ export default function DocumentPage() {
         </div>
       )}
 
-      {picker !== null && (
+      {drawer && (
+        <div className="doc-drawer">
+          <div className="doc-drawer-head">
+            <span>Editing {LINK_KINDS[drawer.kind]?.label?.toLowerCase()}</span>
+            <span className="adv-muted">Save there and this document updates</span>
+            <span style={{ flex: 1 }} />
+            <a className="adv-btn small" href={openPath(drawer.kind, drawer.id)} target="_blank" rel="noreferrer">Full page ↗</a>
+            <button className="adv-btn small primary" onClick={closeDrawer}>Done</button>
+          </div>
+          <iframe key={drawer.id} title="Editor" src={`${openPath(drawer.kind, drawer.id)}&embed=1`} />
+        </div>
+      )}
+
+      {shareOpen && <ShareDialog itemId={id} itemName={name} onClose={() => setShareOpen(false)} />}
+
+      {pickLevels && (
+        <div className="doc-modal" onClick={() => setPickLevels(null)}>
+          <div className="doc-modal-box" onClick={e => e.stopPropagation()}>
+            <h2>{pickLevels.item.name}: which {pickLevels.kind === 'hexmap' ? 'layers' : 'levels'}?</h2>
+            <div className="doc-modal-list">
+              <button className="doc-modal-item" onClick={() => insertLevels('each')}><span>Each {pickLevels.kind === 'hexmap' ? 'layer' : 'level'} as its own map</span><span className="adv-muted">size and place them separately</span></button>
+              <button className="doc-modal-item" onClick={() => insertLevels('all')}><span>All {pickLevels.kind === 'hexmap' ? 'layers' : 'levels'} in one map</span><span className="adv-muted">stacked, captioned</span></button>
+              <div className="doc-insert-head">Just one {pickLevels.kind === 'hexmap' ? 'layer' : 'level'}</div>
+              {pickLevels.levels.map(l => (
+                <button key={l.id} className="doc-modal-item" onClick={() => insertLevels(l.id)}><span>{l.name}</span></button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {picker !== null && !pickLevels && (
         <div className="doc-modal" onClick={() => setPicker(null)}>
           <div className="doc-modal-box" onClick={e => e.stopPropagation()}>
-            <h2>Embed a stat block</h2>
-            <input type="text" autoFocus placeholder="Search creatures, items and spells…" value={picker} onChange={e => setPicker(e.target.value)} />
+            <h2>Embed from your library</h2>
+            <input type="text" autoFocus placeholder="Search by name…" value={picker} onChange={e => setPicker(e.target.value)} />
+            <div className="doc-kind-tabs">
+              {['all', 'maps', ...EMBEDDABLE].map(k => (
+                <button key={k} className={pickKind === k ? 'active' : ''} onClick={() => setPickKind(k)}>{k === 'all' ? 'All' : k === 'maps' ? 'Maps' : LINK_KINDS[k]?.label}</button>
+              ))}
+            </div>
             <div className="doc-modal-list">
-              {!embedChoices.length && <div className="adv-muted">Nothing matches. Create creatures, items and spells under Create.</div>}
+              {!embedChoices.length && <div className="adv-muted">Nothing matches. Use Insert → Create new to make one here.</div>}
               {embedChoices.map(it => (
                 <button key={it.id} className="doc-modal-item" onClick={() => {
-                  ed.chain().focus().insertContent({ type: 'entryEmbed', attrs: { id: it.id, kind: it.type, label: it.name } }).run();
+                  if (it.type === 'battlemap' || it.type === 'hexmap') { pickMap(it); return; }
+                  insertEmbed({ id: it.id, kind: it.type, label: it.name });
                   setPicker(null);
                 }}>
                   <span>{it.name}</span><span className="adv-muted">{LINK_KINDS[it.type]?.label}</span>

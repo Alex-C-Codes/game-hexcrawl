@@ -13,10 +13,13 @@ export const LINK_KINDS = {
   encounter_table: { label: 'Encounter table', path: '/create/encounter' },
   fragment:        { label: 'Map fragment',    path: '/create/fragment' },
   faction:         { label: 'Faction',         path: '/create/faction' },
-  article:         { label: 'Article',         path: '/create/article' },
+  article:         { label: 'Document',        path: '/create/document' },
   document:        { label: 'Document',        path: '/create/document' },
 };
-export const openPath = (kind, id) => `${LINK_KINDS[kind]?.path || '/library'}?id=${id}`;
+export const openPath = (kind, id) => {
+  if (kind === 'hex') { const [map, qr] = String(id).split(':'); return `/create/hexmap?id=${map}&hex=${qr}`; }
+  return `${LINK_KINDS[kind]?.path || '/library'}?id=${id}`;
+};
 
 // ── @-links ──
 // An inline chip pointing at a library item by id, so renaming it never breaks the link.
@@ -145,6 +148,12 @@ export function makeEntryEmbed(View) {
         id:    { default: null, parseHTML: el => el.getAttribute('data-id'),    renderHTML: a => ({ 'data-id': a.id }) },
         kind:  { default: null, parseHTML: el => el.getAttribute('data-kind'),  renderHTML: a => ({ 'data-kind': a.kind }) },
         label: { default: '',   parseHTML: el => el.getAttribute('data-label'), renderHTML: a => ({ 'data-label': a.label }) },
+        variant: { default: null, parseHTML: el => el.getAttribute('data-variant'), renderHTML: a => (a.variant ? { 'data-variant': a.variant } : {}) },
+        layer:   { default: null, parseHTML: el => el.getAttribute('data-layer'),   renderHTML: a => (a.layer ? { 'data-layer': a.layer } : {}) },
+        // Layout: width as a % of the text column, and how it sits among the text
+        width:   { default: null, parseHTML: el => Number(el.getAttribute('data-width')) || null, renderHTML: a => (a.width ? { 'data-width': a.width } : {}) },
+        align:   { default: null, parseHTML: el => el.getAttribute('data-align'),   renderHTML: a => (a.align ? { 'data-align': a.align } : {}) },
+        caption: { default: null, parseHTML: el => el.getAttribute('data-caption'), renderHTML: a => (a.caption ? { 'data-caption': a.caption } : {}) },
       };
     },
     parseHTML() { return [{ tag: 'div[data-entry-embed]' }]; },
@@ -205,3 +214,240 @@ export function dungeonMarkers(data) {
   }
   return out.sort((a, b) => (isNaN(a.key) || isNaN(b.key) ? a.key.localeCompare(b.key) : Number(a.key) - Number(b.key)));
 }
+
+// Plain text of a document (for previews and word counts outside the editor)
+export function docPlainText(doc) {
+  const out = [];
+  const walk = n => {
+    if (!n) return;
+    if (n.type === 'text') out.push(n.text);
+    else if (n.type === 'libLink') out.push(n.attrs?.label || '');
+    (n.content || []).forEach(walk);
+    if (['paragraph', 'heading', 'listItem', 'tableRow'].includes(n.type)) out.push('\n');
+  };
+  walk(doc);
+  return out.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── Making new library items from inside a document ──
+// What each kind starts as. The item's own editor fills in the rest.
+export const CREATABLE = {
+  creature:        { label: 'Creature',        data: () => ({}) },
+  item:            { label: 'Item',            data: () => ({}) },
+  spell:           { label: 'Spell',           data: () => ({}) },
+  encounter_table: { label: 'Encounter table', data: () => ({ color: '#b0503a', dice: 'd6', chance: null, notes: '',
+    rows: [1, 2, 3].map(i => ({ id: crypto.randomUUID(), from: i * 2 - 1, to: i * 2, weight: 1, text: '', quantity: '', refs: [] })) }) },
+  faction:         { label: 'Faction',         data: () => ({ color: '#b05a4a', description: '', events: [] }) },
+  fragment:        { label: 'Map fragment',    data: () => ({ description: '', hexmapId: null, hexes: {}, discovers: [], rooms: [], pins: [] }) },
+  battlemap:       { label: 'Dungeon',         data: () => ({}), newTab: true },   // the dungeon editor sets up its first layer
+};
+// Kinds that can be embedded as a block
+export const EMBEDDABLE = ['creature', 'item', 'spell', 'encounter_table', 'battlemap', 'hexmap', 'faction', 'fragment', 'document'];
+
+// ── Numbering chains for numbered lists ──
+// Lists that share a `series` id number on from each other through the whole
+// document (rooms 1–3, then a paragraph, then rooms 4–6…), however many other
+// lists sit in between. Lists with no series keep their own `start`.
+import { Extension as TiptapExtension } from '@tiptap/react';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { InputRule } from '@tiptap/react';
+import { getItemCached, onItemChanged } from './itemCache';
+import { mapOrigin, hexCode, parseHexCode, hexDetails } from './hexcoords';
+import { columnResizing } from '@tiptap/pm/tables';
+
+export const ListSeries = TiptapExtension.create({
+  name: 'listSeries',
+  addGlobalAttributes() {
+    return [{
+      types: ['orderedList'],
+      attributes: {
+        series: { default: null, parseHTML: el => el.getAttribute('data-series'), renderHTML: a => (a.series ? { 'data-series': a.series } : {}) },
+      },
+    }];
+  },
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: new PluginKey('listSeries'),
+      appendTransaction: (transactions, _old, state) => {
+        if (!transactions.some(t => t.docChanged)) return null;
+        const counts = new Map();
+        let tr = null;
+        state.doc.descendants((node, pos) => {
+          if (node.type.name !== 'orderedList' || !node.attrs.series) return;
+          const s = node.attrs.series;
+          if (!counts.has(s)) { counts.set(s, (node.attrs.start || 1) + node.childCount); return; } // the chain's first list sets where it begins
+          const start = counts.get(s);
+          if (node.attrs.start !== start) { tr = tr || state.tr; tr.setNodeMarkup(pos, undefined, { ...node.attrs, start }); }
+          counts.set(s, start + node.childCount);
+        });
+        return tr;
+      },
+    })];
+  },
+});
+
+// The numbered lists in a document, in order: { pos, node, label }
+export function numberedLists(doc) {
+  const out = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'orderedList') return;
+    const first = node.firstChild?.textContent?.trim() || '(empty)';
+    out.push({ pos, node, label: first.length > 40 ? first.slice(0, 40) + '…' : first });
+  });
+  return out;
+}
+
+// Numbered room headings ("3. Throne Room", "Room 3", "Area 3:") carry on like a
+// numbered list: Enter at the end starts "4. " as the next heading, and Enter on
+// a heading that's only a number turns it into normal text for the description.
+const NUMBERED_HEADING = /^((?:room|area)\s+)?(\d+)([.:)])?(?=\s|$)\s*/i;
+export function nextHeadingNumber(text) {
+  const m = NUMBERED_HEADING.exec(text || '');
+  if (!m || (!m[1] && !m[3])) return null;
+  return { prefix: m[0], empty: !text.slice(m[0].length).trim(), next: `${m[1] || ''}${parseInt(m[2], 10) + 1}${m[3] || ''} ` };
+}
+export const NumberedHeadings = TiptapExtension.create({
+  name: 'numberedHeadings',
+  priority: 200,
+  addKeyboardShortcuts() {
+    return {
+      Enter: ({ editor }) => {
+        const { state } = editor;
+        const { $from, empty } = state.selection;
+        const node = $from.parent;
+        if (!empty || node.type.name !== 'heading') return false;
+        const n = nextHeadingNumber(node.textContent);
+        if (!n) return false;
+        if (n.empty) {
+          return editor.commands.command(({ tr }) => {
+            const pos = $from.before();
+            tr.replaceWith(pos, pos + node.nodeSize, state.schema.nodes.paragraph.create());
+            tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+            return true;
+          });
+        }
+        if ($from.parentOffset !== node.content.size) return false;
+        return editor.commands.command(({ tr }) => {
+          const after = $from.after();
+          tr.insert(after, state.schema.nodes.heading.create({ level: node.attrs.level }, state.schema.text(n.next)));
+          tr.setSelection(TextSelection.create(tr.doc, after + 1 + n.next.length));
+          tr.scrollIntoView();
+          return true;
+        });
+      },
+    };
+  },
+});
+
+// Drag a column's edge to resize it (only while editing). The widths are saved
+// with the document, so read view and print use them too.
+export const TableResizing = TiptapExtension.create({
+  name: 'tableResizing',
+  addProseMirrorPlugins() {
+    return [columnResizing({ handleWidth: 6, cellMinWidth: 40, defaultCellMinWidth: 40, View: null, lastColumnResizable: false })];
+  },
+});
+
+// ── Hex links ── "#0142" becomes a chip pointing at that hex on the document's
+// hex map. It remembers the hex itself (q, r), so if the map's numbering is
+// reset the chip shows the new number. Hover and click work like @-links.
+// `getHexMap()` → { id, origin } | null; `onNeedMap()` is called when someone
+// types a hex number before the document has a hex map.
+export function makeHexRef({ getHexMap, onNeedMap } = {}) {
+  const attr = (name, def, read) => ({ default: def, parseHTML: read, renderHTML: a => ({ [`data-${name}`]: a[name] }) });
+  return Node.create({
+    name: 'hexRef',
+    group: 'inline',
+    inline: true,
+    atom: true,
+    selectable: true,
+    addAttributes() {
+      return {
+        map: attr('map', null, el => el.getAttribute('data-map')),
+        q: attr('q', 0, el => Number(el.getAttribute('data-q')) || 0),
+        r: attr('r', 0, el => Number(el.getAttribute('data-r')) || 0),
+        code: attr('code', '', el => el.getAttribute('data-code') || el.textContent),
+      };
+    },
+    parseHTML() { return [{ tag: 'span[data-hex-ref]' }]; },
+    renderHTML({ node, HTMLAttributes }) {
+      const { map, q, r, code } = node.attrs;
+      return ['span', mergeAttributes(HTMLAttributes, { 'data-hex-ref': '', class: 'doc-link doc-hex', 'data-kind': 'hex', 'data-id': `${map}:${q},${r}`, 'data-label': `Hex ${code}` }), code];
+    },
+    renderText: ({ node }) => node.attrs.code,
+    addNodeView() {
+      return ({ node }) => {
+        let cur = node;
+        const dom = document.createElement('span');
+        dom.className = 'doc-link doc-hex';
+        dom.setAttribute('data-hex-ref', '');
+        dom.setAttribute('data-kind', 'hex');
+        const paint = () => {
+          const { map, q, r, code } = cur.attrs;
+          dom.setAttribute('data-id', `${map}:${q},${r}`);
+          dom.setAttribute('data-label', `Hex ${code}`);
+          dom.textContent = code;
+          getItemCached(map).then(item => {
+            if (cur.attrs.map !== map) return;
+            if (!item) { dom.classList.add('missing'); dom.title = 'This hex map is no longer in your library'; return; }
+            const now = hexCode(mapOrigin(item.data), q, r);
+            dom.textContent = now;
+            dom.setAttribute('data-label', `Hex ${now}`);
+            const painted = hexDetails(item.data, q, r).some(d => d.biome);
+            dom.classList.toggle('missing', !painted);
+            dom.title = painted ? '' : `Hex ${now} isn't painted on ${item.name}`;
+          });
+        };
+        paint();
+        let off = onItemChanged(cur.attrs.map, paint);
+        return {
+          dom,
+          update(n) {
+            if (n.type !== cur.type) return false;
+            if (n.attrs.map !== cur.attrs.map) { off(); off = onItemChanged(n.attrs.map, paint); }
+            cur = n; paint();
+            return true;
+          },
+          destroy() { off(); },
+          ignoreMutation: () => true,
+        };
+      };
+    },
+    addInputRules() {
+      return [new InputRule({
+        find: /#(-?\d{2})(-?\d{2})([\s.,;:!?)\]])$/,
+        handler: ({ state, range, match }) => {
+          const hm = getHexMap?.();
+          if (!hm) { onNeedMap?.(); return null; }
+          const code = match[1] + match[2];
+          const at = parseHexCode(hm.origin, code);
+          if (!at) return null;
+          const node = state.schema.nodes.hexRef.create({ map: hm.id, q: at.q, r: at.r, code });
+          state.tr.replaceWith(range.from, range.to, [node, state.schema.text(match[3])]);
+        },
+      })];
+    },
+  });
+}
+
+// ── Heading types ── mark a heading as a settlement or a dungeon. Stored on the
+// heading as `place`; the outline shows an icon and can list just those.
+export const PLACE_KINDS = {
+  settlement: { label: 'Settlement', plural: 'Settlements', icon: '🏘' },
+  dungeon:    { label: 'Dungeon',    plural: 'Dungeons',    icon: '🗝' },
+};
+export const HeadingPlace = TiptapExtension.create({
+  name: 'headingPlace',
+  addGlobalAttributes() {
+    return [{
+      types: ['heading'],
+      attributes: {
+        place: {
+          default: null,
+          parseHTML: el => (PLACE_KINDS[el.getAttribute('data-place')] ? el.getAttribute('data-place') : null),
+          renderHTML: attrs => (attrs.place ? { 'data-place': attrs.place, 'data-place-label': PLACE_KINDS[attrs.place]?.label || attrs.place } : {}),
+        },
+      },
+    }];
+  },
+});

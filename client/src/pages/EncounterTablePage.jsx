@@ -4,7 +4,7 @@ import { getById, getByType, upsert } from '../lib/storage';
 import { TABLE_DICE, newRow, spreadRows, tableProblems, rollOnTable, chanceText, dieSides } from '../lib/encounters';
 import './adventure.css';
 
-const REF_PATHS = { creature: '/create/creature', item: '/create/item', article: '/create/article' };
+const REF_PATHS = { creature: '/create/creature', item: '/create/item', article: '/create/document', document: '/create/document' };
 
 export default function EncounterTablePage() {
   const [searchParams, setSearchParams] = useSearchParams();

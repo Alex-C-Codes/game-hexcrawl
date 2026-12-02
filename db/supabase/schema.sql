@@ -187,3 +187,112 @@ alter table public.library_items add constraint library_items_type_check
 alter table public.library_items drop constraint if exists library_items_type_check;
 alter table public.library_items add constraint library_items_type_check
   check (type in ('hexmap','battlemap','voxel3d','article','settlement','faction','item','creature','spell','adventure','fragment','encounter_table','document','location'));
+
+-- =============================================================
+--  Migration: sharing documents with other people.
+--  Run separately against a database that already has library_items.
+--
+--  * item_shares: who an item is shared with (by email) and whether they
+--    can view or edit it. Only the item's owner can add, change or remove
+--    shares; people can see the shares made to their own email.
+--  * library_items.linked_ids: the items a document links to or shows
+--    (maps, dungeons, creatures …). People a document is shared with can
+--    view those too (not edit them), so links and map pictures work.
+--    Only items belonging to the document's owner, or to someone who can
+--    edit the document, are opened up this way.
+--  * Editors can change an item's name and contents, never its owner;
+--    only the owner can delete it.
+--  * updated_by_email records who saved last, for "someone else saved"
+--    warnings.
+--
+--  Access is matched on the email people log in with, so keep "Confirm
+--  email" switched on (Authentication → Sign In / Providers → Email):
+--  otherwise anyone could sign up with someone else's address.
+-- =============================================================
+alter table public.library_items add column if not exists linked_ids text[] not null default '{}';
+alter table public.library_items add column if not exists updated_by_email text;
+
+create table if not exists public.item_shares (
+  item_id    uuid not null references public.library_items(id) on delete cascade,
+  email      text not null check (email = lower(email) and position('@' in email) > 1),
+  role       text not null default 'view' check (role in ('view','edit')),
+  shared_by  text default lower(auth.jwt() ->> 'email'),
+  created_at timestamptz not null default now(),
+  primary key (item_id, email)
+);
+create index if not exists item_shares_email_idx on public.item_shares (email);
+create index if not exists library_items_linked_ids_idx on public.library_items using gin (linked_ids);
+
+alter table public.item_shares enable row level security;
+
+create or replace function public.my_email() returns text
+language sql stable as $$ select lower(coalesce(auth.jwt() ->> 'email', '')) $$;
+
+create or replace function public.owns_item(item uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from library_items where id = item and user_id = auth.uid());
+$$;
+
+create or replace function public.can_edit_item(item uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from library_items where id = item and user_id = auth.uid())
+      or exists (select 1 from item_shares where item_id = item and email = public.my_email() and role = 'edit');
+$$;
+
+create or replace function public.can_read_item(item uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from library_items i where i.id = item and (
+      i.user_id = auth.uid()
+      or exists (select 1 from item_shares s where s.item_id = i.id and s.email = public.my_email())
+      or exists (
+        select 1 from library_items d
+        join item_shares s on s.item_id = d.id and s.email = public.my_email()
+        where d.linked_ids @> array[i.id::text]
+          and (i.user_id = d.user_id
+               or exists (select 1 from item_shares e join auth.users u on lower(u.email) = e.email
+                          where e.item_id = d.id and e.role = 'edit' and u.id = i.user_id))
+      )
+    )
+  );
+$$;
+
+revoke all on function public.owns_item(uuid), public.can_edit_item(uuid), public.can_read_item(uuid) from public;
+grant execute on function public.owns_item(uuid), public.can_edit_item(uuid), public.can_read_item(uuid) to authenticated;
+
+drop policy if exists "select own items" on public.library_items;
+drop policy if exists "update own items" on public.library_items;
+drop policy if exists "select own or shared items" on public.library_items;
+drop policy if exists "update own or shared items" on public.library_items;
+create policy "select own or shared items" on public.library_items
+  for select using (auth.uid() = user_id or public.can_read_item(id));
+create policy "update own or shared items" on public.library_items
+  for update using (auth.uid() = user_id or public.can_edit_item(id))
+  with check (auth.uid() = user_id or public.can_edit_item(id));
+
+-- Editors can't take an item over: the owner never changes on update
+create or replace function public.library_items_keep_owner() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' then new.user_id := old.user_id; end if;
+  new.updated_by_email := public.my_email();
+  return new;
+end;
+$$;
+drop trigger if exists library_items_keep_owner on public.library_items;
+create trigger library_items_keep_owner
+before insert or update on public.library_items
+for each row execute function public.library_items_keep_owner();
+
+drop policy if exists "owner or recipient reads shares" on public.item_shares;
+drop policy if exists "owner adds shares" on public.item_shares;
+drop policy if exists "owner changes shares" on public.item_shares;
+drop policy if exists "owner removes shares" on public.item_shares;
+create policy "owner or recipient reads shares" on public.item_shares
+  for select using (public.owns_item(item_id) or email = public.my_email());
+create policy "owner adds shares" on public.item_shares
+  for insert with check (public.owns_item(item_id));
+create policy "owner changes shares" on public.item_shares
+  for update using (public.owns_item(item_id)) with check (public.owns_item(item_id));
+create policy "owner removes shares" on public.item_shares
+  for delete using (public.owns_item(item_id));

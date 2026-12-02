@@ -106,6 +106,8 @@
   const LINK_TYPES = {
     article:   { badge: 'A', color: '#c9a84c' },
     battlemap: { badge: 'B', color: '#b05a4a' },
+    fragment:  { badge: 'F', color: '#d08a3a' },
+    document:  { badge: 'D', color: '#c9a84c' },
   };
 
   // ── Paintable attribute layers — zone-of-influence style overlays ────────
@@ -113,7 +115,8 @@
   // pulled from (fetched live via window.hxStorage). Adding a new paintable
   // attribute later is just adding another entry here.
   const ATTRIBUTE_TYPES = {
-    faction: { label: 'Faction', sourceType: 'faction' },
+    faction:   { label: 'Faction', sourceType: 'faction' },
+    encounter: { label: 'Encounter Table', sourceType: 'encounter_table' },
   };
 
   // ── Biome mechanics — mirrors db/seeds/geography_pillar/hex_types.json for
@@ -250,7 +253,11 @@
     current:     { label: 'Air/Water Current', color: '#7ec8e3', width: 2, dash: [2, 4] },
     leyline:     { label: 'Ley Line',          color: '#a070d0', width: 2, dash: [1, 3] },
     trade_route: { label: 'Trade Route',       color: '#e0b04c', width: 2, dash: [8, 4] },
+    lightning_rail: { label: 'Lightning Rail', color: '#6ee8ff', width: 2, dash: [], style: 'rail' },
   };
+  // Every route sits on a dark outline so it reads on any terrain (a tan road
+  // on desert, a green river on forest). Stronger for roads, which are thin and dashed.
+  const ROUTE_CASING = { road: 0.85, trade_route: 0.8, current: 0.55, leyline: 0.55 };
   // Colors are user-editable per type (see buildRoutePalette) — this is the live copy.
   let routeTypeColors = Object.fromEntries(Object.entries(ROUTE_TYPES).map(([k, v]) => [k, v.color]));
   let currentRouteType = Object.keys(ROUTE_TYPES)[0];
@@ -1002,6 +1009,25 @@
     window.__hexmapOnLinksChanged?.();
   }
 
+  // Copy a layer (biomes, links, painted attributes, routes) and insert the
+  // copy just after it. Routes get fresh ids; undo history starts empty.
+  function duplicateLayer(idx = currentLayerIdx) {
+    const src = layers[idx];
+    if (!src) return;
+    const copy = createLayer(`${src.name} copy`);
+    copy.grid = new Map(src.grid);
+    copy.hexLinks = new Map([...src.hexLinks].map(([k, links]) => [k, links.map(l => ({ ...l }))]));
+    copy.attributes = new Map([...src.attributes].map(([attr, m]) =>
+      [attr, new Map([...m].map(([k, v]) => [k, { ...v }]))]));
+    copy.routes = src.routes.map(r => ({ ...structuredClone(r), id: crypto.randomUUID() }));
+    layers.splice(idx + 1, 0, copy);
+    currentLayerIdx = idx + 1;
+    updateToolbar();
+    scheduleRender();
+    notifyLayersChanged();
+    window.__hexmapOnLinksChanged?.();
+  }
+
   function deleteLayer(idx) {
     if (layers.length <= 1 || idx < 0 || idx >= layers.length) return;
     layers.splice(idx, 1);
@@ -1048,6 +1074,26 @@
   let currentBiome = 'plains';
   let currentTool  = 'paint';
   let currentContentId = null;
+
+  // ── Hex numbers (XXYY = column, row) ── numbering counts from the top-left
+  // painted hex and is frozen into the map on its first save, so hexes added
+  // later above or to the left get 00 or negative numbers instead of shifting
+  // every number on the map.
+  let coordOrigin = null;      // { q, r } once frozen
+  let showHexNumbers = false;
+  let focusHex = null;         // { q, r } highlighted (selected / opened from a document)
+  function floatingOrigin() {
+    let mq = Infinity, mr = Infinity;
+    for (const l of layers) for (const k of l.grid.keys()) {
+      const [q, r] = k.split(',').map(Number);
+      if (q < mq) mq = q;
+      if (r < mr) mr = r;
+    }
+    return isFinite(mq) ? { q: mq, r: mr } : { q: 0, r: 0 };
+  }
+  function originNow() { return coordOrigin || floatingOrigin(); }
+  function pad2(n) { return n < 0 ? '-' + String(-n).padStart(2, '0') : String(n).padStart(2, '0'); }
+  function hexCode(q, r) { const o = originNow(); return pad2(q - o.q + 1) + pad2(r - o.r + 1); }
 
   // ── Attribute painting (zone-of-influence style overlays) ────────────────
   // currentPaintTarget is 'biome' or an ATTRIBUTE_TYPES key — paint/erase/fill/
@@ -1143,6 +1189,14 @@
   let pickCenterCb = null;
 
   let canvas, ctx, wrap;
+
+  // React can start this script twice (StrictMode mounts pages twice in dev);
+  // only the most recently started copy may react to input or draw.
+  const instanceToken = {};
+  function stale() { return window.__hexmapActiveInstance !== instanceToken; }
+  function isTypingTarget(t) {
+    return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+  }
   let rafId = null;
 
   // ── Undo / redo (per layer) ─────────────────────────────────────────────────
@@ -1155,7 +1209,9 @@
     };
   }
 
+  let unsaved = false;   // edits since the last save (lets a document warn before closing an embedded editor)
   function pushUndo(before) {
+    unsaved = true;
     L().undoStack.push(before);
     if (L().undoStack.length > 80) L().undoStack.shift();
     L().redoStack = [];
@@ -1163,6 +1219,7 @@
 
   function undo() {
     if (!L().undoStack.length) return;
+    unsaved = true;
     L().redoStack.push(snapshot());
     const prev = L().undoStack.pop();
     L().grid = prev.grid;
@@ -1173,6 +1230,7 @@
 
   function redo() {
     if (!L().redoStack.length) return;
+    unsaved = true;
     L().undoStack.push(snapshot());
     const next = L().redoStack.pop();
     L().grid = next.grid;
@@ -1212,6 +1270,7 @@
     }
     return {
       q, r,
+      code: hexCode(q, r),
       biome: biomeKey ? {
         key: biomeKey,
         label: BIOMES[biomeKey]?.label || biomeKey,
@@ -1228,20 +1287,69 @@
     if (!route.points || route.points.length < 2) return;
     const def = ROUTE_TYPES[route.type];
     if (!def) return;
+    const pts = route.points.map(p => { const { x, y } = hexToPixel(p.q, p.r, size); return { x: x + cxOff, y: y + cyOff }; });
+    const color = routeTypeColors[route.type] ?? def.color;
+    const trace = (list) => { ctx.beginPath(); list.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); };
     ctx.save();
-    ctx.strokeStyle = routeTypeColors[route.type] ?? def.color;
-    ctx.lineWidth = Math.max(1, def.width * scale);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    if (def.style === 'rail') { drawRail(pts, color, trace); ctx.restore(); return; }
+    const w = Math.max(1, def.width * scale);
+    // Dark outline underneath
+    ctx.setLineDash([]);
+    ctx.strokeStyle = `rgba(28,18,8,${ROUTE_CASING[route.type] ?? 0.45})`;
+    ctx.lineWidth = w + Math.max(2, 2.2 * scale);
+    trace(pts); ctx.stroke();
+    // The route itself
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
     ctx.setLineDash((def.dash || []).map(d => d * scale));
-    ctx.beginPath();
-    route.points.forEach((p, i) => {
-      const { x, y } = hexToPixel(p.q, p.r, size);
-      const sx = x + cxOff, sy = y + cyOff;
-      if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-    });
-    ctx.stroke();
+    trace(pts); ctx.stroke();
     ctx.restore();
+  }
+
+  // Lightning rail: sleepers, two steel rails, and a crackling line of power between them
+  function drawRail(pts, color, trace) {
+    const gauge = Math.max(1.5, 1.6 * scale);           // half the distance between the rails
+    // Offset the line sideways, mitred at the corners so the rails stay parallel
+    const offset = d => pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      let nx = -(b.y - a.y), ny = b.x - a.x;
+      const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
+      let k = 1;
+      if (i > 0 && i < pts.length - 1) {
+        const ax = p.x - pts[i - 1].x, ay = p.y - pts[i - 1].y, al = Math.hypot(ax, ay) || 1;
+        const n1x = -ay / al, n1y = ax / al;
+        k = 1 / Math.max(0.5, n1x * nx + n1y * ny);
+      }
+      return { x: p.x + nx * d * k, y: p.y + ny * d * k };
+    });
+    // Bed
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(20,16,14,0.8)';
+    ctx.lineWidth = gauge * 2 + Math.max(3, 3 * scale);
+    trace(pts); ctx.stroke();
+    // Sleepers
+    ctx.strokeStyle = '#6a4a2a';
+    ctx.lineWidth = gauge * 2 + Math.max(2, 2 * scale);
+    ctx.lineCap = 'butt';
+    ctx.setLineDash([Math.max(1, 0.9 * scale), Math.max(2, 2.2 * scale)]);
+    trace(pts); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineCap = 'round';
+    // Rails
+    ctx.strokeStyle = '#c8d0d8';
+    ctx.lineWidth = Math.max(1, 0.55 * scale);
+    trace(offset(gauge)); ctx.stroke();
+    trace(offset(-gauge)); ctx.stroke();
+    // Power
+    ctx.strokeStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = Math.max(3, 4 * scale);
+    ctx.lineWidth = Math.max(1, 0.6 * scale);
+    ctx.setLineDash([Math.max(2, 3 * scale), Math.max(1, 1.5 * scale)]);
+    trace(pts); ctx.stroke();
+    ctx.shadowBlur = 0;
   }
 
   // ── Flood fill — only spreads across hexes that already have terrain, but
@@ -1335,12 +1443,34 @@
     return out;
   }
 
+  function drawHexNumbers(size, cxOff, cyOff, margin) {
+    ctx.save();
+    ctx.font = `${Math.max(7, Math.round(size * 0.3))}px Georgia, serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillStyle = 'rgba(255,248,230,0.85)';
+    for (const k of L().grid.keys()) {
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = hexToPixel(q, r, size);
+      const sx = x + cxOff, sy = y + cyOff + size * 0.62;
+      if (sx < -margin || sx > canvas.width + margin || sy < -margin || sy > canvas.height + margin) continue;
+      const t = hexCode(q, r);
+      ctx.strokeText(t, sx, sy);
+      ctx.fillText(t, sx, sy);
+    }
+    ctx.restore();
+  }
+
   function drawLinkIndicators(cx, cy, size, links) {
     const positions = linkBadgePositions(cx, cy, size, links.length);
     links.forEach((link, i) => {
       const { x: ix, y: iy, r } = positions[i];
       const def = LINK_TYPES[link.type] || LINK_TYPES.article;
       ctx.save();
+      // In a session, content the players haven't discovered yet is drawn faded for the DM
+      if (viewFog && !viewFog.player && viewFog.dimLinks?.has(link.id)) ctx.globalAlpha = 0.35;
       ctx.beginPath(); ctx.arc(ix, iy, r, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(8,6,4,0.92)'; ctx.fill();
       ctx.strokeStyle = def.color; ctx.lineWidth = Math.max(1.2, r * 0.25); ctx.stroke();
@@ -1353,7 +1483,7 @@
   }
 
   function render() {
-    if (!canvas || !ctx) return;
+    if (!canvas || !ctx || stale()) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = '#080706';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1416,15 +1546,45 @@
       drawRoute({ type: currentRouteType, points: pendingRoutePoints }, size, cxOff, cyOff);
     }
 
+    if (viewMode) { drawFog(size, cxOff, cyOff, margin); drawWorldEdge(size, cxOff, cyOff, margin); }
+
     // Draw content-link badges on linked hexes
     for (const [k, links] of L().hexLinks) {
       if (!links.length) continue;
+      if (viewFog?.player && isFogged(k)) continue;
+      if (viewFog?.player && viewFog.allowLinks) {
+        const shown = links.filter(l => viewFog.allowLinks.has(l.id));
+        if (!shown.length) continue;
+        const [q, r] = k.split(',').map(Number);
+        const { x, y } = hexToPixel(q, r, size);
+        drawLinkIndicators(x + cxOff, y + cyOff, size, shown);
+        continue;
+      }
       const [q, r] = k.split(',').map(Number);
       const { x, y } = hexToPixel(q, r, size);
       const sx = x + cxOff, sy = y + cyOff;
       if (sx < -margin || sx > canvas.width  + margin) continue;
       if (sy < -margin || sy > canvas.height + margin) continue;
       drawLinkIndicators(sx, sy, size, links);
+    }
+
+    if ((viewMode ? viewNumbers : showHexNumbers) && size >= 11) drawHexNumbers(size, cxOff, cyOff, margin);
+    if (focusHex && !viewMode) {
+      const { x, y } = hexToPixel(focusHex.q, focusHex.r, size);
+      ctx.save();
+      traceHexPath(x + cxOff, y + cyOff, size - 1.5);
+      ctx.lineWidth = Math.max(2, size * 0.12);
+      ctx.strokeStyle = '#f0c850';
+      ctx.shadowColor = 'rgba(240,200,80,0.8)'; ctx.shadowBlur = 8;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (viewMode) {
+      drawViewMarker(size, cxOff, cyOff);
+      drawPath(size, cxOff, cyOff);
+      drawPins(size, cxOff, cyOff);
+      drawParty(size, cxOff, cyOff);
     }
 
     if (hoverHex) {
@@ -1453,6 +1613,174 @@
   }
 
   let hoverHex = null;
+
+  // ── View mode ─────────────────────────────────────────────────────────────
+  // Set window.__hexmapView = { data, onHexClick(info), onReady() } before the
+  // script loads to show a map read-only: drag to pan, wheel to zoom, click a
+  // hex to report it. Nothing can be painted and nothing is saved.
+  let viewMode = null;
+  let viewMarker = null;    // { layerId, q, r } — e.g. the party's starting hex
+  let viewClickStart = null;
+  let viewFog   = null;     // { sets: Map(layerId → Set of "q,r"), player: bool }
+  let viewParty = null;     // { layerId, q, r, mode }
+  let viewPath  = null;     // { layerId, points: [{q,r}] } — the planned route
+  let viewNumbers = false; // hex numbers in view mode (documents' map panel)
+  let viewPins  = [];       // quest markers: [{ id, layerId, q, r, label, color }]
+
+  // Quest markers: drawn above the fog, so players can head for places they haven't seen yet
+  function drawPins(size, cxOff, cyOff) {
+    for (const p of viewPins) {
+      if (p.layerId !== L().id) continue;
+      const { x, y } = hexToPixel(p.q, p.r, size);
+      const sx = x + cxOff, sy = y + cyOff, col = p.color || '#e05a4a';
+      const R = Math.max(5, size * 0.26), tipY = sy + size * 0.05, headY = tipY - R * 2.2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath(); ctx.ellipse(sx, tipY, R * 0.6, R * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(sx, tipY);
+      ctx.bezierCurveTo(sx - R * 0.5, headY + R * 1.1, sx - R, headY + R * 0.5, sx - R, headY);
+      ctx.arc(sx, headY, R, Math.PI, 0);
+      ctx.bezierCurveTo(sx + R, headY + R * 0.5, sx + R * 0.5, headY + R * 1.1, sx, tipY);
+      ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = 'rgba(20,10,5,0.85)'; ctx.lineWidth = Math.max(1, R * 0.14); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sx, headY, R * 0.4, 0, Math.PI * 2); ctx.fillStyle = '#fff6e0'; ctx.fill();
+      if (p.label) {
+        const fs = Math.max(9, Math.min(15, size * 0.32));
+        ctx.font = `${fs}px Georgia, serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        const w = ctx.measureText(p.label).width + 10, ly = tipY + 3;
+        ctx.fillStyle = 'rgba(10,8,6,0.85)'; ctx.fillRect(sx - w / 2, ly, w, fs + 6);
+        ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(sx - w / 2, ly, w, fs + 6);
+        ctx.fillStyle = '#f0e8d8'; ctx.fillText(p.label, sx, ly + 3);
+      }
+      ctx.restore();
+    }
+  }
+
+  function isFogged(k) {
+    if (!viewFog) return false;
+    const set = viewFog.sets.get(L().id);
+    return !set || !set.has(k);
+  }
+
+  // Unexplored hexes: dimmed for the DM, blanked out in player view
+  function drawFog(size, cxOff, cyOff, margin) {
+    if (!viewFog) return;
+    ctx.save();
+    for (const k of L().grid.keys()) {
+      if (!isFogged(k)) continue;
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = hexToPixel(q, r, size);
+      const sx = x + cxOff, sy = y + cyOff;
+      if (sx < -margin || sx > canvas.width + margin || sy < -margin || sy > canvas.height + margin) continue;
+      if (viewFog.player) {
+        traceHexPath(sx, sy, size + 0.6);
+        ctx.fillStyle = '#080706'; ctx.fill();
+        traceHexPath(sx, sy, size);
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 0.8; ctx.stroke();
+      } else {
+        traceHexPath(sx, sy, size - 0.5);
+        ctx.fillStyle = 'rgba(6,5,4,0.6)'; ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Edge of the world: hexes the party has seen past the end of the map,
+  // drawn as drifting mist so players know there's nothing beyond.
+  function edgeNoise(q, r, i) {
+    let h = (q * 374761393 + r * 668265263 + i * 2246822519) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+  function drawWorldEdge(size, cxOff, cyOff, margin) {
+    if (!viewFog?.edge) return;
+    const set = viewFog.sets.get(L().id);
+    if (!set) return;
+    for (const k of set) {
+      if (L().grid.has(k)) continue;
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = hexToPixel(q, r, size);
+      const sx = x + cxOff, sy = y + cyOff;
+      if (sx < -margin || sx > canvas.width + margin || sy < -margin || sy > canvas.height + margin) continue;
+      ctx.save();
+      traceHexPath(sx, sy, size + 0.5);
+      ctx.clip();
+      const g = ctx.createRadialGradient(sx, sy, size * 0.1, sx, sy, size * 1.1);
+      g.addColorStop(0, 'rgba(150,160,178,0.30)'); g.addColorStop(1, 'rgba(70,78,92,0.16)');
+      ctx.fillStyle = g; ctx.fillRect(sx - size, sy - size, size * 2, size * 2);
+      // Soft banks of cloud rather than lines, so it never reads as water
+      for (let i = 0; i < 5; i++) {
+        const wx = sx + (edgeNoise(q, r, i) - 0.5) * size * 1.4, wy = sy + (edgeNoise(q, r, i + 9) - 0.5) * size * 1.3;
+        const rad = size * (0.3 + 0.3 * edgeNoise(q, r, i + 19));
+        const cg = ctx.createRadialGradient(wx, wy, 0, wx, wy, rad);
+        cg.addColorStop(0, `rgba(205,212,225,${0.16 + 0.12 * edgeNoise(q, r, i + 29)})`);
+        cg.addColorStop(1, 'rgba(205,212,225,0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath(); ctx.ellipse(wx, wy, rad * 1.5, rad * 0.75, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  const PARTY_COLORS = { foot: '#ffd24a', mounted: '#f0a040', ship: '#6ab0e8', airship: '#b8d8ff' };
+  function drawParty(size, cxOff, cyOff) {
+    if (!viewParty || viewParty.layerId !== L().id) return;
+    const { x, y } = hexToPixel(viewParty.q, viewParty.r, size);
+    const sx = x + cxOff, sy = y + cyOff, col = PARTY_COLORS[viewParty.mode] || PARTY_COLORS.foot;
+    const R = Math.max(7, size * 0.42);
+    ctx.save();
+    const glow = ctx.createRadialGradient(sx, sy, R * 0.6, sx, sy, R * 1.7);
+    glow.addColorStop(0, 'rgba(255,220,120,0.35)'); glow.addColorStop(1, 'rgba(255,220,120,0)');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(sx, sy, R * 1.7, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sx, sy, R, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(18,14,8,0.92)'; ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, R * 0.18); ctx.stroke();
+    // A pennant on a pole
+    const h = R * 1.1;
+    ctx.strokeStyle = '#e8dcc0'; ctx.lineWidth = Math.max(1, R * 0.1); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(sx - R * 0.25, sy + h * 0.45); ctx.lineTo(sx - R * 0.25, sy - h * 0.5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx - R * 0.25, sy - h * 0.5); ctx.lineTo(sx + R * 0.5, sy - h * 0.3); ctx.lineTo(sx - R * 0.25, sy - h * 0.08); ctx.closePath();
+    ctx.fillStyle = col; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPath(size, cxOff, cyOff) {
+    if (!viewPath || viewPath.layerId !== L().id || !viewPath.points?.length) return;
+    const pts = viewPath.points.map(p => { const { x, y } = hexToPixel(p.q, p.r, size); return [x + cxOff, y + cyOff]; });
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = Math.max(3, size * 0.14);
+    ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(1.5, size * 0.07); ctx.setLineDash([size * 0.2, size * 0.16]);
+    ctx.stroke(); ctx.setLineDash([]);
+    const [ex, ey] = pts[pts.length - 1];
+    const last = viewPath.points[viewPath.points.length - 1];
+    traceHexPath(ex, ey, size - 2);
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(1.5, size * 0.08); ctx.stroke();
+    ctx.restore();
+    return last;
+  }
+
+  function drawViewMarker(size, cxOff, cyOff) {
+    if (!viewMarker || viewMarker.layerId !== L().id) return;
+    const { x, y } = hexToPixel(viewMarker.q, viewMarker.r, size);
+    const sx = x + cxOff, sy = y + cyOff;
+    ctx.save();
+    traceHexPath(sx, sy, size - 1.5);
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(2, size * 0.12); ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx, sy, Math.max(4, size * 0.28), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(20,14,6,0.85)'; ctx.fill();
+    ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = Math.max(1.5, size * 0.07); ctx.stroke();
+    const R = Math.max(3, size * 0.19);
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? R * 0.45 : R;
+      i ? ctx.lineTo(sx + Math.cos(a) * rr, sy + Math.sin(a) * rr) : ctx.moveTo(sx + Math.cos(a) * rr, sy + Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fillStyle = '#ffd24a'; ctx.fill();
+    ctx.restore();
+  }
 
   // ── Fit view to grid bounds ───────────────────────────────────────────────
   function fitView() {
@@ -1599,11 +1927,13 @@
   async function saveToLibrary() {
     const id = currentContentId || crypto.randomUUID();
     currentContentId = id;
+    if (!coordOrigin) coordOrigin = floatingOrigin();   // freeze the numbering
     try {
       await window.hxStorage.upsert({
         id, type: 'hexmap', name: getMapName(),
-        data: { layers: layersToSaveData(), activeLayer: currentLayerIdx, routeColors: routeTypeColors },
+        data: { layers: layersToSaveData(), activeLayer: currentLayerIdx, routeColors: routeTypeColors, coordOrigin, showHexNumbers },
       });
+      unsaved = false;
       showToast('Saved to library!');
     } catch (e) {
       console.error('hexmap save error', e);
@@ -1626,13 +1956,17 @@
   // Returns one { name, dataUrl, width, height } PNG per non-empty layer, each
   // tightly cropped to just that layer's own painted hexes and routes — same
   // padding convention as fitView(), so only what you've actually drawn is exported.
-  function buildExportPages(mimeType = 'image/png') {
-    const EXPORT_SIZE = 42; // fixed print resolution, independent of on-screen zoom
+  // opts: { layerIdx, size, numbers, links } — documents export each layer with
+  // hex numbers and link badges for the DM version of a map figure.
+  function buildExportPages(mimeType = 'image/png', opts = {}) {
+    const EXPORT_SIZE = opts.size || 42; // fixed print resolution, independent of on-screen zoom
     const pad = EXPORT_SIZE * 2;
 
-    // Only the currently-active layer — not the whole map.
+    // Only the currently-active layer (or the one asked for) — not the whole map.
+    const savedLayerIdx = currentLayerIdx;
+    if (opts.layerIdx != null && layers[opts.layerIdx]) currentLayerIdx = opts.layerIdx;
     const layer = L();
-    if (!layer.grid.size && !layer.routes.length) return [];
+    if (!layer.grid.size && !layer.routes.length) { currentLayerIdx = savedLayerIdx; return []; }
 
     // drawHex/drawRoute paint onto the shared module-level `canvas`/`ctx`/`scale` —
     // redirect them at an offscreen canvas for the duration of the export, then restore.
@@ -1675,12 +2009,22 @@
     for (const route of layer.routes) {
       drawRoute(route, EXPORT_SIZE, cxOff, cyOff);
     }
+    if (opts.links) {
+      for (const [k, links] of layer.hexLinks) {
+        if (!links.length) continue;
+        const [q, r] = k.split(',').map(Number);
+        const { x, y } = hexToPixel(q, r, EXPORT_SIZE);
+        drawLinkIndicators(x + cxOff, y + cyOff, EXPORT_SIZE, links);
+      }
+    }
+    if (opts.numbers) drawHexNumbers(EXPORT_SIZE, cxOff, cyOff, EXPORT_SIZE * 4);
 
-    const page = { name: layer.name, dataUrl: off.toDataURL(mimeType, 0.92), width, height };
+    const page = { id: layer.id, name: layer.name, dataUrl: off.toDataURL(mimeType, 0.88), width, height };
 
     canvas = savedCanvas;
     ctx = savedCtx;
     scale = savedScale;
+    currentLayerIdx = savedLayerIdx;
     return [page];
   }
 
@@ -1690,6 +2034,17 @@
       if (!item) return;
       const nameEl = document.getElementById('hx-input-name');
       if (nameEl) nameEl.value = item.name || 'Untitled Hex Map';
+      applyMapData(item.data);
+    } catch (e) { console.error('hexmap load error', e); }
+  }
+
+  // Builds the layers from saved map data (also used by view mode)
+  function applyMapData(data) {
+    const item = { data };
+    {
+      coordOrigin = data?.coordOrigin || null;
+      showHexNumbers = !!data?.showHexNumbers;
+      window.__hexmapOnNumbersChanged?.(showHexNumbers);
       if (item.data?.routeColors) {
         routeTypeColors = { ...routeTypeColors, ...item.data.routeColors };
       }
@@ -1714,7 +2069,7 @@
         scheduleRender();
       }
       notifyLayersChanged();
-    } catch (e) { console.error('hexmap load error', e); }
+    }
   }
 
   // ── Toast ─────────────────────────────────────────────────────────────────
@@ -1796,6 +2151,7 @@
       lineSample.className = 'hx-route-linesample';
       lineSample.style.borderTopColor = routeTypeColors[rk];
       if (def.dash && def.dash.length) lineSample.style.borderTopStyle = 'dashed';
+      if (def.style === 'rail') { lineSample.style.borderTopStyle = 'double'; lineSample.style.borderTopWidth = '4px'; lineSample.style.boxShadow = `0 -2px 4px ${routeTypeColors[rk]}`; }
 
       item.appendChild(swatch);
       item.appendChild(label);
@@ -1899,7 +2255,7 @@
     const tileEl  = document.getElementById('hx-status-tile');
     const artEl   = document.getElementById('hx-status-article');
     const toolEl  = document.getElementById('hx-status-tool');
-    if (posEl)  posEl.textContent  = `(${q}, ${r})`;
+    if (posEl)  posEl.textContent  = `Hex ${hexCode(q, r)}`;
     if (tileEl) {
       const tileLabel  = hasTile ? (BIOMES[L().grid.get(key(q, r))]?.label ?? '') : '';
       const routeLabel = route ? (ROUTE_TYPES[route.type]?.label ?? '') : '';
@@ -1911,6 +2267,7 @@
   }
 
   function updateCursor() {
+    if (viewMode) { canvas.style.cursor = isPanning ? 'grabbing' : 'pointer'; return; }
     if (pickCenterCb)                         { canvas.style.cursor = 'cell';       return; }
     if (isPanning)                            { canvas.style.cursor = 'grabbing';   return; }
     if (spaceDown || currentTool === 'pan')   { canvas.style.cursor = 'grab';       return; }
@@ -1926,6 +2283,7 @@
   let dragTargetHex = null;
 
   function onDragOver(e) {
+    if (stale()) return;
     const types = Array.from(e.dataTransfer.types);
     if (!types.includes('application/hexmap-link')) return;
     e.preventDefault();
@@ -1947,6 +2305,7 @@
   }
 
   function onDrop(e) {
+    if (stale()) return;
     e.preventDefault();
     const raw = e.dataTransfer.getData('application/hexmap-link');
     // The drop event's own position is accurate in Chrome/Safari and should
@@ -2017,6 +2376,15 @@
   }
 
   function onMouseDown(e) {
+    if (stale()) return;
+    if (viewMode) {
+      isPanning = true;
+      panStart  = { x: e.clientX, y: e.clientY, ox, oy };
+      viewClickStart = e.button === 0 ? { x: e.clientX, y: e.clientY, e } : null;
+      window.addEventListener('mousemove', onPanMove);
+      updateCursor();
+      return;
+    }
     // Middle-click, right-click, or pan-tool left-click → click-drag pan
     if (e.button === 1 || e.button === 2 ||
         (e.button === 0 && currentTool === 'pan')) {
@@ -2071,6 +2439,8 @@
     }
 
     if (currentTool === 'select') {
+      focusHex = { q, r };
+      scheduleRender();
       window.__hexmapOnHexSelect?.(q, r, buildHexInfo(q, r));
       return;
     }
@@ -2082,6 +2452,7 @@
   }
 
   function onMouseMove(e) {
+    if (stale()) return;
     if (isPanning) return; // handled globally by onPanMove
     const { q, r } = hexFromEvent(e);
     // Notify React when the hovered hex changes (for the link hover card)
@@ -2101,7 +2472,17 @@
     scheduleRender();
   }
 
-  function onMouseUp() {
+  function onMouseUp(e) {
+    if (stale()) return;
+    if (viewMode && viewClickStart && e) {
+      const moved = Math.hypot(e.clientX - viewClickStart.x, e.clientY - viewClickStart.y);
+      if (moved < 5) {
+        const { q, r } = hexFromEvent(viewClickStart.e);
+        const info = buildHexInfo(q, r);
+        viewMode.onHexClick?.({ ...info, layerId: L().id, layerName: L().name, hasTile: L().grid.has(key(q, r)) });
+      }
+    }
+    viewClickStart = null;
     if (isPainting && pendingSnapshot) {
       pushUndo(pendingSnapshot);
       pendingSnapshot = null;
@@ -2130,6 +2511,7 @@
   }
 
   function onWheel(e) {
+    if (stale()) return;
     e.preventDefault();
     const rect   = canvas.getBoundingClientRect();
     const mx     = e.clientX - rect.left - canvas.width  / 2;
@@ -2144,8 +2526,9 @@
 
   function onKeyDown(e) {
     // Space pan: handle before the input guard so it works regardless of focus
+    if (stale()) return;
     if (e.key === ' ') {
-      if (e.target.tagName !== 'INPUT') {
+      if (!isTypingTarget(e.target)) {
         e.preventDefault();
         if (!spaceDown) {
           spaceDown = true;
@@ -2173,6 +2556,7 @@
   }
 
   function onKeyUp(e) {
+    if (stale()) return;
     if (e.key === ' ') {
       spaceDown = false;
       spacePanLast = null;
@@ -2182,22 +2566,74 @@
     }
   }
 
+  function exposeViewApi() {
+    window.hexmapGetLayers = () => layers.map(l => ({ id: l.id, name: l.name, hexCount: l.grid.size }));
+    window.hexmapGetActiveLayerIndex = () => currentLayerIdx;
+    window.hexmapSwitchLayer = (idx) => { if (layers[idx]) { currentLayerIdx = idx; notifyLayersChanged(); scheduleRender(); } };
+    window.hexmapFit = fitView;
+    window.hexmapViewSetMarker = (m) => { viewMarker = m ? { ...m } : null; scheduleRender(); };
+    window.hexmapViewSetFog = (fog) => {
+      viewFog = fog ? { player: !!fog.player, allowLinks: fog.allowLinks ? new Set(fog.allowLinks) : null,
+        dimLinks: fog.dimLinks ? new Set(fog.dimLinks) : null, edge: !!fog.edge, sets: new Map(Object.entries(fog.explored || {}).map(([id, keys]) => [id, new Set(keys)])) } : null;
+      scheduleRender();
+    };
+    window.hexmapViewSetNumbers = (on) => { viewNumbers = !!on; scheduleRender(); };
+    window.hexmapViewLoad = (data) => { applyMapData(data); fitView(); };
+    window.hexmapViewExportPages = (opts = {}) => layers.flatMap((l, i) => buildExportPages(opts.mime || 'image/jpeg', { ...opts, layerIdx: i }));
+    window.hexmapViewSetPins  = (pins) => { viewPins = (pins || []).map(p => ({ ...p })); scheduleRender(); };
+    window.hexmapViewSetParty = (p) => { viewParty = p ? { ...p } : null; scheduleRender(); };
+    window.hexmapViewSetPath  = (p) => { viewPath = p ? { layerId: p.layerId, points: p.points.map(x => ({ ...x })) } : null; scheduleRender(); };
+    // Fit everything explored on the current layer (whole map if nothing is fogged)
+    window.hexmapViewFitExplored = () => {
+      const set = viewFog?.sets.get(L().id);
+      const keys = set ? [...set].filter(k => L().grid.has(k)) : null;
+      if (!keys || !keys.length) { fitView(); return; }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const k of keys) {
+        const [q, r] = k.split(',').map(Number);
+        const { x, y } = hexToPixel(q, r, HEX_SIZE);
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      const pad = HEX_SIZE * 2;
+      scale = Math.min(canvas.width / (maxX - minX + pad * 2), canvas.height / (maxY - minY + pad * 2), 2.5);
+      ox = -((minX + maxX) / 2) * scale;
+      oy = -((minY + maxY) / 2) * scale;
+      scheduleRender();
+    };
+    window.hexmapViewCenterOn = (q, r, minScale) => {
+      if (minScale && scale < minScale) scale = minScale;
+      const { x, y } = hexToPixel(q, r, HEX_SIZE * scale);
+      ox = -x; oy = -y; scheduleRender();
+    };
+  }
+
   // ── Init ──────────────────────────────────────────────────────────────────
   async function init() {
     canvas = document.getElementById('hx-canvas');
     wrap   = document.getElementById('hx-canvas-wrap');
     if (!canvas || !wrap) return;
+    window.__hexmapActiveInstance = instanceToken;
     ctx = canvas.getContext('2d');
 
-    const incomingId = window.__hexmapContentId || null;
+    viewMode = window.__hexmapView || null;
+    viewNumbers = !!viewMode?.numbers;
+    const incomingId = viewMode ? null : (window.__hexmapContentId || null);
     currentContentId = incomingId;
-    if (incomingId) {
+    if (viewMode) {
+      if (viewMode.data) applyMapData(viewMode.data);
+      const want = viewMode.layerId && layers.findIndex(l => l.id === viewMode.layerId);
+      if (want >= 0) currentLayerIdx = want;
+      notifyLayersChanged();
+    } else if (incomingId) {
       await loadContent(incomingId);
     } else {
       // Brand-new map: seed the active (Realm) layer with the 7-hex flower
       [[0,0],[1,0],[-1,0],[0,-1],[-1,-1],[0,1],[-1,1]]
         .forEach(([q, r]) => L().grid.set(key(q, r), 'plains'));
     }
+    // A newer copy of this script started while the map was loading: stand down
+    if (stale()) return;
     notifyLayersChanged();
 
     const ro = new ResizeObserver(resizeCanvas);
@@ -2210,6 +2646,25 @@
     canvas.addEventListener('mouseleave',  () => { hoverHex = null; window.__hexmapOnHexHover?.(null, null, null); scheduleRender(); });
     canvas.addEventListener('contextmenu', e => e.preventDefault());
     canvas.addEventListener('wheel',       onWheel, { passive: false });
+    if (viewMode) {
+      window.addEventListener('mouseup', onMouseUp);
+      updateCursor();
+      exposeViewApi();
+      window.cleanupHexmap = function () {
+        window.removeEventListener('mouseup',   onMouseUp);
+        window.removeEventListener('mousemove', onPanMove);
+        ro.disconnect();
+        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        for (const k of ['hexmapGetLayers', 'hexmapGetActiveLayerIndex', 'hexmapSwitchLayer', 'hexmapFit',
+                         'hexmapViewSetMarker', 'hexmapViewCenterOn', 'hexmapViewSetFog', 'hexmapViewSetParty',
+                         'hexmapViewSetPath', 'hexmapViewSetPins', 'hexmapViewFitExplored', 'hexmapViewSetNumbers', 'hexmapViewLoad', 'hexmapViewExportPages', 'cleanupHexmap']) window[k] = null;
+        window.__hexmapOnLayersChanged = null;
+        window.__hexmapOnHexHover = null;
+        viewMode = null;
+      };
+      viewMode.onReady?.();
+      return;
+    }
     canvas.addEventListener('dragover',    onDragOver);
     canvas.addEventListener('dragleave',   onDragLeave);
     canvas.addEventListener('drop',        onDrop);
@@ -2299,6 +2754,27 @@
     };
     window.hexmapShowToast = showToast;
 
+    // Hex numbers
+    window.hexmapSetShowNumbers = (on) => { showHexNumbers = !!on; scheduleRender(); };
+    window.hexmapGetShowNumbers = () => showHexNumbers;
+    window.hexmapHexCode = hexCode;
+    // Start numbering again from the current top-left hex (links in documents follow along)
+    window.hexmapRenumber = () => { coordOrigin = floatingOrigin(); scheduleRender(); };
+    // Highlight a hex, centre the view on it and open its details
+    window.hexmapHasUnsaved = () => unsaved;
+    window.hexmapFocusHex = (q, r) => {
+      if (q == null) { focusHex = null; scheduleRender(); return; }
+      focusHex = { q, r };
+      if (scale < 1.4) scale = 1.4;
+      const { x, y } = hexToPixel(q, r, HEX_SIZE * scale);
+      ox = -x; oy = -y;
+      scheduleRender();
+      window.__hexmapOnHexSelect?.(q, r, buildHexInfo(q, r));
+    };
+    // Opened from a document's hex link: centre on that hex and show its details
+    const want = !viewMode && window.__hexmapFocusHex;
+    if (want) window.hexmapFocusHex?.(want.q, want.r);
+
     // ── Layers ────────────────────────────────────────────────────────────
     window.hexmapGetLayers = function () {
       return layers.map(l => ({ id: l.id, name: l.name }));
@@ -2310,6 +2786,7 @@
 
     window.hexmapSwitchLayer   = switchLayer;
     window.hexmapAddLayer      = addLayer;
+    window.hexmapDuplicateLayer = duplicateLayer;
     window.hexmapDeleteLayer   = deleteLayer;
     window.hexmapRenameLayer   = renameLayer;
     window.hexmapReorderLayer  = reorderLayer;
@@ -2363,6 +2840,7 @@
       window.hexmapGetActiveLayerIndex = null;
       window.hexmapSwitchLayer       = null;
       window.hexmapAddLayer          = null;
+      window.hexmapDuplicateLayer    = null;
       window.hexmapDeleteLayer       = null;
       window.hexmapRenameLayer       = null;
       window.hexmapReorderLayer      = null;
@@ -2370,8 +2848,16 @@
       window.hexmapToggleGhostBelow  = null;
       window.hexmapEnterAttributeMode = null;
       window.hexmapExitAttributeMode  = null;
+      window.hexmapFit               = null;
+      window.hexmapViewSetMarker     = null;
+      window.hexmapViewCenterOn      = null;
+      viewMode = null;
       window.__hexmapOnHexHover      = null;
       window.__hexmapOnHexSelect     = null;
+      window.hexmapFocusHex          = null;
+      window.hexmapHasUnsaved        = null;
+      window.hexmapSetShowNumbers    = null;
+      window.hexmapRenumber          = null;
     };
   }
 

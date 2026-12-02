@@ -18,13 +18,6 @@ const TYPES = [
     desc: 'Build dungeons in three dimensions. Stack voxel blocks to sculpt multi-level rooms, towers, and caverns.',
   },
   {
-    key: 'article',
-    title: 'Article',
-    icon: '📜',
-    href: '/create/article',
-    desc: 'Write lore, campaign notes, faction histories, and world-building entries for your setting.',
-  },
-  {
     key: 'hexmap',
     title: 'Hex Map',
     icon: '🗺️',

@@ -253,3 +253,4 @@
 .key-index { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; align-items: center; }
 .key-index-item { min-width: 26px; height: 26px; border-radius: 13px; border: 1px solid #5a4a28; background: none; color: #c9a84c; font-family: Georgia, serif; font-size: 0.74rem; cursor: pointer; padding: 0 6px; }
 .key-index-item.active, .key-index-item:hover { background: #c9a84c; color: #15110a; }
+.adv-rail { color: #6ee8ff; font-size: 0.74rem; }

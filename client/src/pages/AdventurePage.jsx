@@ -10,7 +10,7 @@ import { FREQUENCIES, DEFAULT_RULE, chanceText, ROUTE_TABLES } from '../lib/enco
 import { BIOME_LABEL } from '../lib/biomes';
 import './adventure.css';
 
-const BADGES = { battlemap: { b: 'B', c: '#b05a4a', label: 'Dungeon' }, article: { b: 'A', c: '#c9a84c', label: 'Article' } };
+const BADGES = { battlemap: { b: 'B', c: '#b05a4a', label: 'Dungeon' }, article: { b: 'D', c: '#c9a84c', label: 'Document' }, document: { b: 'D', c: '#c9a84c', label: 'Document' } };
 const SIGHT_FIELDS = [['base', 'Normal'], ['hills', 'Hills'], ['mountain', 'Mountains'], ['airship', 'Airship']];
 
 export default function AdventurePage() {
@@ -274,7 +274,7 @@ export default function AdventurePage() {
           {hexmap && (
             <div>
               <h2>What’s included</h2>
-              {!refs.length && <div className="adv-muted">Nothing is linked to this hex map yet. Drag dungeons and articles onto hexes in the hex map editor.</div>}
+              {!refs.length && <div className="adv-muted">Nothing is linked to this hex map yet. Drag dungeons and documents onto hexes in the hex map editor.</div>}
               <div className="adv-contents">
                 {refs.map(ref => {
                   const b = BADGES[ref.type] || BADGES.article;

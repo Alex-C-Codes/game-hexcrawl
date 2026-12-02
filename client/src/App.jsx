@@ -1,7 +1,6 @@
-import { BrowserRouter, Routes, Route, Outlet } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Outlet, Navigate, useSearchParams } from 'react-router-dom';
 import GamePage               from './pages/GamePage';
 import HexmapPage             from './pages/HexmapPage';
-import ArticlePage            from './pages/ArticlePage';
 import BattlemapPage          from './pages/BattlemapPage';
 import CreateHubPage          from './pages/CreateHubPage';
 import LibraryPage            from './pages/LibraryPage';
@@ -22,6 +21,13 @@ import DocumentPage           from './pages/DocumentPage';
 import Navbar                 from './components/NavBar';
 import ProtectedRoute         from './components/ProtectedRoute';
 import { AuthProvider }       from './lib/AuthContext';
+
+// Articles are now documents (same ids): old links open the document editor
+function ArticleRedirect() {
+  const [params] = useSearchParams();
+  const id = params.get('id');
+  return <Navigate to={id ? `/create/document?id=${id}` : '/create/document'} replace />;
+}
 
 function Layout() {
   return (
@@ -45,10 +51,10 @@ export default function App() {
             <Route path="/a/:id"                     element={<AdventureViewPage />} />
 
             <Route element={<ProtectedRoute />}>
-              <Route path="/article"                   element={<ArticlePage />} />
+              <Route path="/article"                   element={<ArticleRedirect />} />
               <Route path="/create"                    element={<CreateHubPage />} />
               <Route path="/create/battlemap"          element={<BattlemapPage />} />
-              <Route path="/create/article"            element={<ArticlePage />} />
+              <Route path="/create/article"            element={<ArticleRedirect />} />
               <Route path="/create/hexmap"             element={<HexmapEditorPage />} />
               <Route path="/create/voxel3d"           element={<Voxel3DPage />} />
               <Route path="/create/settlement"        element={<SettlementPage />} />

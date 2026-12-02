@@ -13,7 +13,7 @@ import { sanitizeHtml } from '../lib/sanitizeHtml';
 import { BIOME_LABEL } from '../lib/biomes';
 import { FREQUENCIES, DEFAULT_RULE, chanceText, checkTimes, rollChance, rollOnTable, tableForHex, sourceLabel } from '../lib/encounters';
 import {
-  TRAVEL_MODES, layerIndex, findPath, hexCost, formatTime, formatHours, revealAround,
+  TRAVEL_MODES, layerIndex, findPath, hexCost, RAIL, formatTime, formatHours, revealAround,
   REST_RULES, MAX_EXHAUSTION, LONG_REST_HOURS, withRestDefaults, passTime, longRest, exhaustionGained,
   exhaustionEffects, hoursUntilExhaustion, withRations, eatRations,
   loadSession, saveSessionState, renameSession, syncExploredToLink, loadPublishedAdventure, getPublishedVersion,
@@ -250,7 +250,8 @@ export default function SessionPage() {
     const s = stateRef.current;
     const layer = layerById.get(p.layerId);
     const idx = indexes.get(p.layerId);
-    const cost = hexCost(idx.biomes.get(hexKey(next.q, next.r)), s.travelMode,
+    const step = p.steps?.[0];      // the planned step (a train ride costs its own time)
+    const cost = step ? step.hours : hexCost(idx.biomes.get(hexKey(next.q, next.r)), s.travelMode,
       idx.roads.has(hexKey(next.q, next.r)) && idx.roads.has(hexKey(s.party.q, s.party.r)));
     const pos = { layerId: p.layerId, q: next.q, r: next.r };
     const arrived = !rest.length;
@@ -264,11 +265,13 @@ export default function SessionPage() {
     if (tired > 0) pushOnRef.current = false; // pushing on covers this one level only
     const { next: ns, hit } = advance(s, isFinite(cost) ? cost : 0, {
       pos, entered: true,
-      text: arrived ? `Arrived at ${hexLabel(pos.layerId, pos.q, pos.r)} (${TRAVEL_MODES[s.travelMode].label.toLowerCase()})` : null,
+      text: arrived ? `Arrived at ${hexLabel(pos.layerId, pos.q, pos.r)} (${step?.rail ? 'by lightning rail' : TRAVEL_MODES[s.travelMode].label.toLowerCase()})`
+        : step?.board ? `Boarded the lightning rail at ${hexLabel(s.party.layerId, s.party.q, s.party.r)}`
+        : step && !step.rail && p.lastRail ? `Left the lightning rail at ${hexLabel(s.party.layerId, s.party.q, s.party.r)}` : null,
     });
     const frags = fragmentsAtHex(dm, s, pos.layerId, pos.q, pos.r);
     commit(withFragments({ ...ns, party: pos, explored: revealAround(s.explored, layer, pos, s.travelMode, sight) }, frags));
-    const np = rest.length ? { ...p, points: rest, hours: p.hours - (isFinite(cost) ? cost : 0) } : null;
+    const np = rest.length ? { ...p, points: rest, steps: p.steps?.slice(1), lastRail: !!step?.rail, hours: p.hours - (isFinite(cost) ? cost : 0) } : null;
     planRef.current = np; setPlan(np);
     // An encounter or a find stops the party where it happened
     const halt = hit || frags.length > 0;
@@ -462,7 +465,7 @@ export default function SessionPage() {
     const res = findPath(indexes.get(layerId), s.party, { q, r }, s.travelMode);
     if (!res) setPlan({ layerId, target: { q, r }, error: `No route there ${TRAVEL_MODES[s.travelMode].label.toLowerCase()}.` });
     else if (!res.points.length) setPlan(null);
-    else setPlan({ layerId, target: { q, r }, points: res.points, hours: res.hours, roadSteps: res.roadSteps });
+    else setPlan({ layerId, target: { q, r }, points: res.points, steps: res.steps, hours: res.hours, roadSteps: res.roadSteps, railSteps: res.railSteps });
   }
 
   function brushHexes(layerId, q, r, reveal) {
@@ -696,6 +699,7 @@ export default function SessionPage() {
             <div className="adv-travelbar">
               <span>To <b>{playerView && !(state.explored?.[plan.layerId] || []).includes(hexKey(plan.target.q, plan.target.r))
                 ? 'an unexplored hex' : hexLabel(plan.layerId, plan.target.q, plan.target.r)}</b> · {plan.points.length} hex{plan.points.length === 1 ? '' : 'es'} · {formatHours(plan.hours)}
+                {plan.railSteps ? <span className="adv-rail"> · {plan.railSteps === plan.points.length ? 'all by lightning rail' : `${plan.railSteps} by lightning rail`}{plan.steps?.some(st => st.board) ? ` (incl. ${RAIL.boardHours} h waiting for the train${plan.steps.filter(st => st.board).length > 1 ? ' each time' : ''})` : ''}</span> : null}
                 {plan.roadSteps ? <span className="adv-muted"> · {plan.roadSteps === plan.points.length ? 'all by road' : `${plan.roadSteps} by road`}</span> : null}</span>
               {!travelling && exhaustionGained(state, plan.hours) > 0 && (
                 <span className="adv-error">+{exhaustionGained(state, plan.hours)} exhaustion on the way without a long rest</span>
@@ -1017,7 +1021,7 @@ export default function SessionPage() {
                   );
                   return (
                     <button key={l.type + l.id} className="adv-btn" style={{ textAlign: 'left' }}
-                      onClick={() => setArticle({ name: item.name, html: item.data?.html || '' })}>
+                      onClick={() => setArticle({ name: item.name, html: item.data?.html || '', doc: item.data?.doc || null })}>
                       Read: {item.name}{dm.include?.[l.id] ? '' : ' (DM only)'}
                     </button>
                   );
@@ -1025,7 +1029,7 @@ export default function SessionPage() {
                 {article && (
                   <div style={{ borderTop: '1px solid #2a2418', paddingTop: 10 }}>
                     <h2>{article.name}</h2>
-                    <div className="adv-article" dangerouslySetInnerHTML={{ __html: articleHtml }} />
+                    {article.doc ? <DocView doc={article.doc} compact /> : <div className="adv-article" dangerouslySetInnerHTML={{ __html: articleHtml }} />}
                   </div>
                 )}
               </div>

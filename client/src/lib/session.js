@@ -42,51 +42,94 @@ function neighbours(q, r) {
   return [[q + 1, r], [q - 1, r], [q + o, r - 1], [q + o - 1, r - 1], [q + o, r + 1], [q + o - 1, r + 1]];
 }
 
+// Lightning rail: people on foot or mounted can ride it. Getting on means
+// waiting for the next train; after that it's fast, whatever the terrain.
+export const RAIL = { hoursPerHex: 0.25, boardHours: 1 };
+const RAIL_TYPES = new Set(['lightning_rail']);
+export const canRideRail = mode => mode === 'foot' || mode === 'mounted';
+
 export function layerIndex(layer) {
   const biomes = new Map((layer?.hexes || []).map(h => [hexKey(h.q, h.r), h.biome]));
   const roads = new Set();
+  const rails = new Set();     // "q,r>q,r": the train runs straight from one hex to the next
   for (const rt of layer?.routes || []) {
+    if (RAIL_TYPES.has(rt.type)) {
+      const pts = rt.points || [];
+      for (let i = 1; i < pts.length; i++) {
+        const a = hexKey(pts[i - 1].q, pts[i - 1].r), b = hexKey(pts[i].q, pts[i].r);
+        if (a !== b) { rails.add(a + '>' + b); rails.add(b + '>' + a); }
+      }
+      continue;
+    }
     if (rt.type !== 'road' && rt.type !== 'trade_route') continue;
     for (const p of rt.points || []) roads.add(hexKey(p.q, p.r));
   }
-  return { biomes, roads };
+  return { biomes, roads, rails };
 }
 
-// Quickest route (Dijkstra on hours). Returns { points (excluding the start), hours } or null.
+// Where you can go in one step from a hex: its neighbours, plus the next
+// stop along any rail through it (rail points needn't be neighbours)
+function railNext(index, k) {
+  const out = [];
+  if (!index.rails?.size) return out;
+  for (const e of index.rails) if (e.startsWith(k + '>')) out.push(e.slice(k.length + 1));
+  return out;
+}
+
+// Quickest route (Dijkstra on hours). Returns { points (excluding the start),
+// hours, roadSteps, railSteps, steps: [{ hours, rail, board }] per point } or null.
+// The search tracks whether the party is aboard a train, so boarding is paid once per ride.
 export function findPath(index, from, to, mode) {
   const start = hexKey(from.q, from.r), goal = hexKey(to.q, to.r);
-  if (start === goal) return { points: [], hours: 0 };
+  if (start === goal) return { points: [], hours: 0, roadSteps: 0, railSteps: 0, steps: [] };
   if (!index.biomes.has(goal)) return null;
-  const dist = new Map([[start, 0]]), prev = new Map(), done = new Set();
-  const open = [[0, from.q, from.r]];
+  const ride = canRideRail(mode) && index.rails?.size > 0;
+  const S = (k, onRail) => k + '|' + (onRail ? 1 : 0);
+  const startS = S(start, false);
+  const dist = new Map([[startS, 0]]), prev = new Map(), done = new Set();
+  const open = [[0, start, false]];
+  let goalS = null;
   while (open.length) {
     let bi = 0;
     for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i;
-    const [d, q, r] = open.splice(bi, 1)[0];
-    const k = hexKey(q, r);
-    if (done.has(k)) continue;
-    done.add(k);
-    if (k === goal) break;
-    if (done.size > 20000) break;
+    const [d, k, onRail] = open.splice(bi, 1)[0];
+    const ks = S(k, onRail);
+    if (done.has(ks)) continue;
+    done.add(ks);
+    if (k === goal) { goalS = ks; break; }
+    if (done.size > 40000) break;
+    const relax = (nk, nRail, c, info) => {
+      if (!isFinite(c)) return;
+      const ns = S(nk, nRail);
+      if (done.has(ns)) return;
+      const nd = d + c;
+      if (nd < (dist.get(ns) ?? Infinity)) { dist.set(ns, nd); prev.set(ns, { from: ks, hours: c, ...info }); open.push([nd, nk, nRail]); }
+    };
+    const [q, r] = k.split(',').map(Number);
     for (const [nq, nr] of neighbours(q, r)) {
       const nk = hexKey(nq, nr);
-      if (done.has(nk)) continue;
-      const c = hexCost(index.biomes.get(nk), mode, index.roads.has(nk) && index.roads.has(k));
-      if (!isFinite(c)) continue;
-      const nd = d + c;
-      if (nd < (dist.get(nk) ?? Infinity)) { dist.set(nk, nd); prev.set(nk, k); open.push([nd, nq, nr]); }
+      const onRoad = index.roads.has(nk) && index.roads.has(k);
+      relax(nk, false, hexCost(index.biomes.get(nk), mode, onRoad), { road: onRoad && (mode === 'foot' || mode === 'mounted') });
+    }
+    if (ride) for (const nk of railNext(index, k)) {
+      if (!index.biomes.has(nk)) continue;
+      relax(nk, true, RAIL.hoursPerHex + (onRail ? 0 : RAIL.boardHours), { rail: true, board: !onRail });
     }
   }
-  if (!prev.has(goal)) return null;
-  const points = [];
-  for (let k = goal; k !== start; k = prev.get(k)) { const [q, r] = k.split(',').map(Number); points.unshift({ q, r }); }
-  // Steps taken along a road (both ends on it), for the route summary
-  let roadSteps = 0;
-  if (mode === 'foot' || mode === 'mounted') {
-    let last = start;
-    for (const p of points) { const k = hexKey(p.q, p.r); if (index.roads.has(k) && index.roads.has(last)) roadSteps++; last = k; }
+  if (!goalS) return null;
+  const points = [], steps = [];
+  for (let ks = goalS; ks !== startS; ) {
+    const p = prev.get(ks);
+    const [q, r] = ks.split('|')[0].split(',').map(Number);
+    points.unshift({ q, r });
+    steps.unshift({ hours: p.hours, rail: !!p.rail, board: !!p.board, road: !!p.road });
+    ks = p.from;
   }
-  return { points, hours: dist.get(goal), roadSteps };
+  return {
+    points, steps, hours: dist.get(goalS),
+    roadSteps: steps.filter(st => st.road).length,
+    railSteps: steps.filter(st => st.rail).length,
+  };
 }
 
 // ── Clock ── stored as hours since the start of day 1

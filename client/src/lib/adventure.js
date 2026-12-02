@@ -9,6 +9,8 @@ import { getById } from './storage';
 import { tableIdsUsed, DEFAULT_RULE } from './encounters';
 import { stripDungeon, playerDungeonData, revealedDungeonData } from './dungeon';
 import { fragmentIdsUsed } from './fragments';
+import { generateHTML } from '@tiptap/react';
+import { docExtensions } from '../components/DocView';
 
 export { stripDungeon };
 
@@ -85,6 +87,12 @@ export function initialExplored(dm) {
   return { [start.layerId]: hexesWithin(start.q, start.r, rad).map(h => hexKey(h.q, h.r)) };
 }
 
+// HTML for a document or an old article (for the share link)
+function docHtml(data) {
+  if (data?.doc) { try { return generateHTML(data.doc, docExtensions(() => [])); } catch { return ''; } }
+  return data?.html || '';
+}
+
 // ── Public view ──
 export function buildPublicView(dm, visibility, explored) {
   if (visibility === 'hidden') return {};
@@ -109,7 +117,7 @@ export function buildPublicView(dm, visibility, explored) {
     if (!hexes.length) continue;
     const hexLinks = (layer.hexLinks || []).filter(l => l.type !== 'fragment' && shared(l.id) && seen(layer.id, l.q, l.r)
       && (l.type !== 'battlemap' || full || dungeons[l.id])); // explored: only dungeons the party has been in
-    for (const l of hexLinks) if (l.type === 'article') linkedArticles.add(l.id);
+    for (const l of hexLinks) if (l.type === 'article' || l.type === 'document') linkedArticles.add(l.id);
     // Keep only the stretches of each route that run through visible hexes
     const routes = [];
     for (const route of layer.routes || []) {
@@ -122,7 +130,7 @@ export function buildPublicView(dm, visibility, explored) {
   }
 
   const articles = {};
-  for (const [id, a] of Object.entries(dm.articles)) if (shared(id) && linkedArticles.has(id)) articles[id] = { name: a.name, html: a.data?.html || '' };
+  for (const [id, a] of Object.entries(dm.articles)) if (shared(id) && linkedArticles.has(id)) articles[id] = { name: a.name, html: docHtml(a.data) };
 
   const start = dm.adventure.start && layers.some(l => l.id === dm.adventure.start.layerId) ? dm.adventure.start : null;
   const activeIdx = Math.max(0, layers.findIndex(l => l.id === start?.layerId));
@@ -158,7 +166,7 @@ export async function publishAdventure(adventure) {
     if (!it) return;
     include[ref.id] = isIncluded(a, ref);
     if (it.type === 'battlemap') battlemaps[it.id] = { name: it.name, data: it.data };
-    if (it.type === 'article')   articles[it.id]   = { name: it.name, data: it.data };
+    if (it.type === 'article' || it.type === 'document') articles[it.id] = { name: it.name, data: it.data };
   });
 
   // Encounter tables used by painted regions, terrain or the default

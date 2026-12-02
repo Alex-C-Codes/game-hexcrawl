@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 
 // Read-only hex map, drawn by public/hexmap.js in view mode. Drag to pan,
 // wheel to zoom, click a hex to get its details through onHexClick.
+// focus ({ layerId, q, r }) opens it centred on that hex.
 // Optional overlays: marker (gold star), fog ({ explored, player }),
 // party ({ layerId, q, r, mode }) and path ({ layerId, points }).
 // Only one can be on a page at a time (hexmap.js uses fixed element ids).
 // Remount it (change `key`) to show different map data.
-export default function HexmapView({ data, layerId, marker, fog, party, path, pins, onHexClick, onLayerChange, visibleLayerIds, overlayTop, overlayBelow, children }) {
+export default function HexmapView({ data, layerId, numbers, focus, marker, fog, party, path, pins, onHexClick, onLayerChange, visibleLayerIds, overlayTop, overlayBelow, children }) {
   const [layers, setLayers] = useState([]);
   const [active, setActive] = useState(0);
   const latest = useRef({});
-  latest.current = { marker, fog, party, path, pins, onHexClick, onLayerChange };
+  latest.current = { marker, fog, party, path, pins, focus, onHexClick, onLayerChange };
 
   const apply = () => {
     const l = latest.current;
@@ -25,8 +26,13 @@ export default function HexmapView({ data, layerId, marker, fog, party, path, pi
     window.__hexmapView = {
       data,
       layerId,
+      numbers,
       onHexClick: (info) => latest.current.onHexClick?.(info),
-      onReady: () => { window.hexmapFit?.(); apply(); },
+      onReady: () => {
+        window.hexmapFit?.(); apply();
+        const f = latest.current.focus;          // open centred on this hex
+        if (f) focusHex(f.layerId, f.q, f.r);
+      },
     };
     window.__hexmapOnLayersChanged = (list, idx) => {
       setLayers(list); setActive(idx);
