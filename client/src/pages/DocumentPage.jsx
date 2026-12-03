@@ -695,7 +695,7 @@ export default function DocumentPage() {
   // ── Location tags ── the list of sets and tags lives with the hex map (shared
   // by every document about that world), or with this document if it has no map
   const [tagFilter, setTagFilter] = useState('');
-  const [regionFolded, setRegionFolded] = useState(() => new Set());   // regions folded in the location list
+  const [regionOpen, setRegionOpen] = useState(() => new Set());       // regions opened in the location list (all start collapsed)
   const [regionJump, setRegionJump] = useState(null);                  // region to scroll the location list to          // '' | 'unplaced' | 'untagged' | 'set:<id>' | 'tag:<id>'
   const [tagMenuFor, setTagMenuFor] = useState(null);      // which row's tag menu is open
   const [tagManager, setTagManager] = useState(false);
@@ -871,9 +871,13 @@ export default function DocumentPage() {
   const regionPositions = outline.filter(h => h.level === 1).map(h => h.pos);
   const activeRegion = activePos == null ? null : regionPositions.filter(p => p <= activePos).pop() ?? null;
   const regionCount = pos => locs.filter(l => l.region?.pos === pos).length;
+  // Collapse or expand every region in the location list at once
+  const regionKeys = [...new Set(locs.map(l => (l.region ? l.region.pos : -1)))];
+  const regionsGrouped = locs.some(l => l.region) && !tagFilter.startsWith('set:');
+  const allRegionsFolded = regionKeys.length > 0 && regionKeys.every(k => !regionOpen.has(k));
   const openRegion = pos => {
     setPlaceFilter('hexes'); setTagFilter('');
-    setRegionFolded(f => { if (!f.has(pos)) return f; const n = new Set(f); n.delete(pos); return n; });
+    setRegionOpen(f => { if (f.has(pos)) return f; const n = new Set(f); n.add(pos); return n; });
     setRegionJump({ pos, n: Date.now() });
   };
   useEffect(() => {
@@ -1202,6 +1206,12 @@ export default function DocumentPage() {
         <div className="doc-outline" ref={outlineRef} role="navigation" aria-label="Outline">
           <div className="doc-outline-title">
             Outline
+            {placeFilter === 'hexes' && regionsGrouped && (
+              <button className="doc-outline-foldall" title={allRegionsFolded ? 'Show every region’s locations' : 'Show region names only'}
+                onClick={() => setRegionOpen(allRegionsFolded ? new Set(regionKeys) : new Set())}>
+                {allRegionsFolded ? 'Expand all' : 'Collapse all'}
+              </button>
+            )}
             {!placeFilter && anyChapters && outlineGroups.some(g => g.children.length) && (
               <button className="doc-outline-foldall" title={allFolded ? 'Show every section' : 'Show chapters only'}
                 onClick={() => setFolded(allFolded ? new Set() : new Set(outlineGroups.filter(g => g.children.length).map(g => g.head.text)))}>
@@ -1335,8 +1345,8 @@ export default function DocumentPage() {
               body = !shownLocs.length ? <div className="adv-muted" style={{ paddingLeft: 12 }}>No locations here.</div>
                 : !anyRegion ? ordered.map(l => row(l, 'all'))
                 : groups.map(g => {
-                  const isFolded = regionFolded.has(g.key);
-                  const toggle = () => setRegionFolded(f => { const n = new Set(f); n.has(g.key) ? n.delete(g.key) : n.add(g.key); return n; });
+                  const isFolded = !regionOpen.has(g.key);
+                  const toggle = () => setRegionOpen(f => { const n = new Set(f); n.has(g.key) ? n.delete(g.key) : n.add(g.key); return n; });
                   return (
                     <div key={g.key} className="doc-region" data-region={g.key}>
                       <div className="doc-outline-row">
