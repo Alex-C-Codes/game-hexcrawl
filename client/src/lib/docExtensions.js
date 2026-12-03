@@ -302,6 +302,12 @@ export function numberedLists(doc) {
 // numbered list: Enter at the end starts "4. " as the next heading, and Enter on
 // a heading that's only a number turns it into normal text for the description.
 const NUMBERED_HEADING = /^((?:room|area)\s+)?(\d+)([.:)])?(?=\s|$)\s*/i;
+// "3. Fink's Pub" → { num: 3, label: "Fink's Pub", prefix: "3. ", word: '', punct: '.' }; null if not numbered
+export function headingNumber(text) {
+  const m = NUMBERED_HEADING.exec(text || '');
+  if (!m || (!m[1] && !m[3])) return null;
+  return { num: parseInt(m[2], 10), label: (text || '').slice(m[0].length).trim(), prefix: m[0], word: m[1] || '', punct: m[3] || '' };
+}
 export function nextHeadingNumber(text) {
   const m = NUMBERED_HEADING.exec(text || '');
   if (!m || (!m[1] && !m[3])) return null;
@@ -442,12 +448,20 @@ export const HeadingPlace = TiptapExtension.create({
   name: 'headingPlace',
   addGlobalAttributes() {
     return [{
-      types: ['heading'],
+      types: ['heading', 'paragraph'],   // a location written on a plain line can have a type too
       attributes: {
         place: {
           default: null,
+          keepOnSplit: false,
           parseHTML: el => (PLACE_KINDS[el.getAttribute('data-place')] ? el.getAttribute('data-place') : null),
           renderHTML: attrs => (attrs.place ? { 'data-place': attrs.place, 'data-place-label': PLACE_KINDS[attrs.place]?.label || attrs.place } : {}),
+        },
+        // An emoji for a point of interest (a settlement's shops and temples, a dungeon's rooms)
+        icon: {
+          default: null,
+          keepOnSplit: false,
+          parseHTML: el => el.getAttribute('data-icon') || null,
+          renderHTML: attrs => (attrs.icon ? { 'data-icon': attrs.icon } : {}),
         },
       },
     }];

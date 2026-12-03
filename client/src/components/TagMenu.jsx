@@ -4,7 +4,7 @@ import EmojiPicker from './EmojiPicker';
 
 // Dropdown of every tag, grouped by set, with a tick for each one this
 // location has. New tags can be added from the bottom.
-export function TagMenu({ tagSets, selected, onToggle, onAddTag, onManage, onClose, title }) {
+export function TagMenu({ tagSets, selected, onToggle, onAddTag, onManage, onClose, title, place, onPlace, placeKinds }) {
   const [icon, setIcon] = useState('');
   const [name, setName] = useState('');
   const [setId, setSetId] = useState(() => tagSets[tagSets.length - 1]?.id || 'new');
@@ -24,6 +24,14 @@ export function TagMenu({ tagSets, selected, onToggle, onAddTag, onManage, onClo
         <span style={{ flex: 1 }} />
         <button className="tag-menu-x" onClick={onClose} title="Close">×</button>
       </div>
+      {onPlace && placeKinds && (
+        <div className="tag-menu-kind" title="What kind of place this is">
+          <button className={!place ? 'on' : ''} onClick={() => onPlace(null)}>⬡ Hex location</button>
+          {Object.entries(placeKinds).map(([k, v]) => (
+            <button key={k} className={place === k ? 'on' : ''} onClick={() => onPlace(k)}>{v.icon} {v.label}</button>
+          ))}
+        </div>
+      )}
       {!tagSets.length && <div className="adv-muted tag-menu-empty">No tags yet. Add one below, or start from a ready-made set in Manage tags.</div>}
       <div className="tag-menu-list">
         {tagSets.map(set => (

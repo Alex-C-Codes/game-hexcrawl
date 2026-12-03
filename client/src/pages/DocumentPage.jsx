@@ -5,13 +5,14 @@ import { getById, upsert, saveIfUnchanged, myAccess, myEmail } from '../lib/stor
 import { joinItemRoom } from '../lib/presence';
 import ShareDialog from '../components/ShareDialog';
 import { TagMenu, TagManager } from '../components/TagMenu';
+import EmojiPicker from '../components/EmojiPicker';
 import { tagIndex, newTagId, hexesWithTag, setLabel } from '../lib/locations';
 import { getLibraryList } from '../lib/itemCache';
-import { CALLOUTS, LINK_KINDS, cleanPastedHtml, docSections, dungeonMarkers, CREATABLE, EMBEDDABLE, openPath, numberedLists, PLACE_KINDS, refreshLocationTags } from '../lib/docExtensions';
+import { CALLOUTS, LINK_KINDS, cleanPastedHtml, docSections, dungeonMarkers, CREATABLE, EMBEDDABLE, openPath, numberedLists, PLACE_KINDS, refreshLocationTags, headingNumber } from '../lib/docExtensions';
 import { invalidateItem, getItemCached, onItemChanged } from '../lib/itemCache';
 import { mapOrigin, hexCode, hexAtCursor, hexDetails, loadBiomes } from '../lib/hexcoords';
 import HexmapView, { focusHex } from '../components/HexmapView';
-import { findAttachedDoc, createDungeonKey } from '../lib/docs';
+import { findAttachedDoc, createDungeonKey, dungeonKeys } from '../lib/docs';
 import { LinkCard } from '../components/LinkCard';
 import { docExtensions } from '../components/DocView';
 import './adventure.css';
@@ -19,6 +20,29 @@ import './doc.css';
 
 const STYLES = [['p', 'Normal text'], ['1', 'Heading 1'], ['2', 'Heading 2'], ['3', 'Heading 3']];
 const EMBED_KINDS = new Set(EMBEDDABLE);
+
+// The dungeon map a place's section shows or links to (e.g. a pub with a cellar):
+// the first battlemap between its heading and the next heading as big or bigger
+function sectionDungeon(doc, pos, level) {
+  if (!doc) return null;
+  let found = null, started = false, done = false;
+  const look = node => node.descendants(c => {
+    if (found) return false;
+    if ((c.type.name === 'libLink' || c.type.name === 'entryEmbed') && c.attrs.kind === 'battlemap' && c.attrs.id) found = { id: c.attrs.id, name: c.attrs.label || 'Dungeon' };
+    return !found;
+  });
+  doc.forEach((node, p) => {
+    if (done || found) return;
+    if (p === pos) { started = true; look(node); return; }
+    if (!started) return;
+    if (node.type.name === 'heading' && node.attrs.level <= level) { done = true; return; }
+    look(node);
+  });
+  return found;
+}
+// A place inside a settlement or dungeon is a numbered heading ("3. Fink's Pub") or one
+// given a type; others under it ("Rumors", "City Watch") are just sections
+const isPlaceHeading = (text, place) => !!place || !!headingNumber(text);
 
 // Everything a document links to or shows — people it's shared with can view these too
 function docLinkedIds(doc, meta) {
@@ -187,7 +211,7 @@ export default function DocumentPage() {
   const updateOutline = useCallback((ed) => {
     const out = [];
     ed.state.doc.descendants((node, pos) => {
-      if (node.type.name === 'heading') out.push({ level: node.attrs.level, text: node.textContent || 'Untitled heading', pos, place: node.attrs.place || null });
+      if (node.type.name === 'heading') out.push({ level: node.attrs.level, text: node.textContent || 'Untitled heading', pos, place: node.attrs.place || null, icon: node.attrs.icon || null });
     });
     setOutline(out);
   }, []);
@@ -460,7 +484,23 @@ export default function DocumentPage() {
   const placeCounts = Object.fromEntries(Object.keys(PLACE_KINDS).map(k => [k, outline.filter(h => h.place === k).length]));
   const anyPlaces = Object.values(placeCounts).some(Boolean);
   useEffect(() => { if (placeFilter && placeFilter !== 'hexes' && !placeCounts[placeFilter]) setPlaceFilter(null); }, [placeFilter, placeCounts[placeFilter]]); // eslint-disable-line react-hooks/exhaustive-deps
-  const shown = outline.filter(h => h.level <= 2 || h.place);
+  // Heading 3s under a settlement or dungeon heading are its places (shops, gates,
+  // chambers): listed under it in the outline, folded away until opened
+  const subsByPos = new Map(), isSub = new Set();
+  outline.forEach((h, i) => {
+    if (h.level > 2 || !h.place) return;
+    const subs = [];
+    for (let j = i + 1; j < outline.length && outline[j].level > h.level; j++) {
+      const o = outline[j];
+      if (!isPlaceHeading(o.text, o.place)) continue;
+      subs.push({ pos: o.pos, level: o.level, icon: o.icon, place: o.place, parent: h.text.trim().replace(/\.$/, ''),
+        dungeon: sectionDungeon(editor?.state.doc, o.pos, o.level), name: o.text.trim().replace(/\.$/, '') });
+      isSub.add(o.pos);
+    }
+    if (subs.length) subsByPos.set(h.pos, subs);
+  });
+  const [subOpen, setSubOpen] = useState(() => new Set());
+  const shown = outline.filter(h => (h.level <= 2 || h.place) && !isSub.has(h.pos));
   useEffect(() => {
     const el = stickyRef.current;
     if (!el) return;
@@ -658,10 +698,12 @@ export default function DocumentPage() {
     };
     let block = null;   // the line being read: { pos, tags }
     let region = null;  // the Heading 1 above: { pos, name }
+    let anchor = null;  // the nearest heading above: { pos, level, place }
     docDoc.descendants((n, pos, parent, index) => {
       if (parent === docDoc && n.type.name === 'heading') heading = n.textContent.trim().replace(/\.$/, '') || null;
       if (parent === docDoc && n.type.name === 'heading' && n.attrs.level === 1) region = { pos, name: heading || 'Untitled region' };
-      if (n.isTextblock) block = { pos, tags: Array.isArray(n.attrs.tags) ? n.attrs.tags : [] };
+      if (parent === docDoc && n.type.name === 'heading') anchor = { pos, level: n.attrs.level, place: n.attrs.place || null };
+      if (n.isTextblock) block = { pos, tags: Array.isArray(n.attrs.tags) ? n.attrs.tags : [], place: n.attrs.place || null, isHeading: n.type.name === 'heading', top: parent === docDoc, level: n.attrs.level };
       if (n.type.name === 'hexRef') {
         const k = `${n.attrs.map}:${n.attrs.q},${n.attrs.r}`;
         if (!byKey.has(k)) byKey.set(k, { key: k, map: n.attrs.map, q: n.attrs.q, r: n.attrs.r, code: n.attrs.code, heading, mentions: [] });
@@ -670,14 +712,14 @@ export default function DocumentPage() {
         const lead = !before.trim();
         // Only a link that starts its line ("#0104 Name.") or follows a label ("Location: #0104 Name.") names a place
         const named = lead || /[:—–]\s*$/.test(before);
-        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead, blockPos: block?.pos, tags: block?.tags || [], region });
+        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead, blockPos: block?.pos, tags: block?.tags || [], region, block, anchor });
         return false;
       }
       if (n.isText) {
         const re = /#XXYY\b/gi; let m;
         while ((m = re.exec(n.text))) {
           const rest = n.text.slice(m.index + 5) + textAfter(parent, index);
-          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest), blockPos: block?.pos, tags: block?.tags || [], region });
+          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest), blockPos: block?.pos, tags: block?.tags || [], region, block, anchor });
         }
       }
       return true;
@@ -686,8 +728,57 @@ export default function DocumentPage() {
       // The mention that names the place: one starting its line, else any with a name
       const def = h.mentions.find(x => x.lead && x.name) || h.mentions.find(x => x.name) || h.mentions[0];
       const rest = h.mentions.filter(x => x !== def);
-      return { ...h, name: def.name, heading: def.heading, region: def.region, defPos: def.pos, blockPos: def.blockPos, tags: def.tags, positions: [def.pos, ...rest.map(x => x.pos)] };
+      return { ...h, name: def.name, heading: def.heading, region: def.region, defPos: def.pos, blockPos: def.blockPos, tags: def.tags, block: def.block, anchor: def.anchor, positions: [def.pos, ...rest.map(x => x.pos)] };
     });
+
+    // What kind of place each is: from its own heading's type, else from the
+    // heading it sits under (the first location there takes it), else from its line
+    const tops = [];
+    docDoc.forEach((node, pos) => tops.push({ node, pos }));
+    const isLocLine = node => { let hit = false; node.descendants(c => { if (hit) return false; if (c.type.name === 'hexRef' || (c.isText && /#XXYY\b/i.test(c.text))) hit = true; return !hit; }); return hit; };
+    const sectionPoints = (pos, level) => {
+      const out = [];
+      let i = tops.findIndex(t => t.pos === pos);
+      for (i += 1; i >= 1 && i < tops.length; i++) {
+        const { node, pos: p } = tops[i];
+        if (node.type.name !== 'heading') continue;
+        if (node.attrs.level <= level) break;
+        if (isLocLine(node)) continue;   // a place of its own, listed separately
+        if (!isPlaceHeading(node.textContent, node.attrs.place)) continue;   // a section like "Rumors"
+        out.push({ pos: p, level: node.attrs.level, icon: node.attrs.icon || null, place: node.attrs.place || null,
+          dungeon: sectionDungeon(docDoc, p, node.attrs.level), name: node.textContent.trim().replace(/\.$/, '') || 'Untitled' });
+      }
+      return out;
+    };
+    const listPoints = blockPos => {
+      const i = tops.findIndex(t => t.pos === blockPos);
+      const next = i >= 0 ? tops[i + 1] : null;
+      if (!next || !/^(bulletList|orderedList)$/.test(next.node.type.name)) return [];
+      const out = [];
+      next.node.forEach((item, off) => {
+        const first = item.firstChild;
+        const text = first?.textContent?.trim() || '';
+        if (!text) return;
+        out.push({ pos: next.pos + 1 + off + 1, level: 9, icon: first.attrs?.icon || null, name: (/^([^.\n]{1,60}?)\s*\./.exec(text)?.[1] || text.slice(0, 60)).trim() });
+      });
+      return out;
+    };
+    const claimed = new Set();
+    const all = [...hexLocations.map(h => ({ l: h, pos: h.defPos })), ...todo.map(u => ({ l: u, pos: u.pos }))].sort((a, b) => a.pos - b.pos);
+    for (const { l } of all) {
+      const b = l.block, a = l.anchor;
+      if (b?.isHeading) {
+        l.place = b.place; l.typePos = b.pos; claimed.add(b.pos);
+        l.points = b.place && b.top ? sectionPoints(b.pos, b.level) : [];
+      } else if (a?.place && !claimed.has(a.pos)) {
+        l.place = a.place; l.typePos = a.pos; claimed.add(a.pos);
+        l.points = sectionPoints(a.pos, a.level);
+      } else {
+        l.place = b?.place || null; l.typePos = b?.pos;
+        l.points = b?.place && b.top ? listPoints(b.pos) : [];
+      }
+      delete l.block; delete l.anchor;
+    }
     return { hexLocations, unplaced: todo };
   }, [docDoc]);
   const liveHexCode = h => (hexMapRef.current?.id === h.map ? hexCode(hexMapRef.current.origin, h.q, h.r) : h.code);
@@ -754,6 +845,103 @@ export default function DocumentPage() {
     if (!node?.isTextblock) return;
     editor.view.dispatch(editor.state.tr.setNodeMarkup(blockPos, undefined, { ...node.attrs, tags: tags.length ? tags : null }));
   };
+  // A location's type sits on its own heading/line, or on the heading it takes its type from
+  const setLocPlace = (loc, place) => {
+    if (!editor || loc.typePos == null || access === 'view') return;
+    const node = editor.state.doc.nodeAt(loc.typePos);
+    if (!node?.isTextblock) return;
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(loc.typePos, undefined, { ...node.attrs, place: place || null }));
+  };
+  const [pointsOpen, setPointsOpen] = useState(() => new Set());
+  // Dungeon keys (rooms) for the maps places link to
+  const [keyDocs, setKeyDocs] = useState({});
+  useEffect(() => {
+    const load = () => dungeonKeys().then(setKeyDocs).catch(() => {});
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
+  const openDungeonKey = d => {
+    const key = keyDocs[d.id];
+    if (key) setDrawer({ kind: 'document', id: key.id });
+    else window.open(`/create/document?attach=battlemap:${d.id}`, '_blank');
+  };
+  // Number a place's points of interest 1, 2, 3… in the order they're written
+  // (like dungeon chambers, to match the numbers on its map)
+  const numberPoints = pts => {
+    if (!editor || access === 'view') return;
+    const heads = pts.filter(p => p.level < 9);
+    if (!heads.length) return;
+    const lvl = Math.min(...heads.map(p => p.level));
+    const list = heads.filter(p => p.level === lvl).sort((a, b) => a.pos - b.pos);
+    const tr = editor.state.tr;
+    [...list].reverse().forEach(p => {
+      const n = list.indexOf(p) + 1;
+      const node = tr.doc.nodeAt(p.pos);
+      if (!node?.isTextblock) return;
+      const hn = headingNumber(node.textContent);
+      const want = hn ? `${hn.word}${n}${hn.punct || (hn.word ? '' : '.')} ` : `${n}. `;
+      const from = p.pos + 1, to = from + (hn ? hn.prefix.length : 0);
+      if (tr.doc.textBetween(from, to) === want) return;
+      tr.insertText(want, from, to);
+    });
+    if (tr.docChanged) editor.view.dispatch(tr);
+  };
+  const pointList = points => {
+    const pts = points.map(p => { const hn = p.level < 9 ? headingNumber(p.name) : null; return { ...p, num: hn?.num ?? null, label: hn ? hn.label || p.name : p.name }; });
+    const ordered = [...pts.filter(p => p.num != null).sort((a, b) => a.num - b.num || a.pos - b.pos), ...pts.filter(p => p.num == null)];
+    const seen = new Map(); for (const p of pts) if (p.num != null) seen.set(p.num, (seen.get(p.num) || 0) + 1);
+    const dupes = [...seen].filter(([, c]) => c > 1).map(([n]) => n);
+    const topLvl = Math.min(9, ...pts.filter(p => p.level < 9).map(p => p.level));
+    const heads = pts.filter(p => p.level === topLvl && p.level < 9);   // the ones Number them changes
+    const unnumbered = heads.filter(p => p.num == null).length;
+    return (
+      <div className="doc-loc-pointlist">
+        {ordered.map(pt => (
+          <div key={pt.pos} className={`doc-loc-pointrow lvl${Math.min(pt.level, 9)}`}>
+            <span className={`doc-pt-num${pt.num == null ? ' none' : ''}${dupes.includes(pt.num) ? ' dupe' : ''}`} title={pt.num == null ? 'No number yet' : dupes.includes(pt.num) ? `Two places are numbered ${pt.num}` : `Number ${pt.num} on the map`}>{pt.num ?? '–'}</span>
+            {access !== 'view'
+              ? <EmojiPicker value={pt.icon || ''} allowNone className="emoji-mini" title="Emoji for this place" onChange={ic => setPointIcon(pt.pos, ic)} />
+              : pt.icon && <span className="doc-loc-pointicon">{pt.icon}</span>}
+            <button className="doc-outline-item doc-loc-point" onClick={() => goTo(pt.pos)} title={pt.name}>
+              {pt.place && <span className={`doc-loc-type type-${pt.place}`} title={PLACE_KINDS[pt.place]?.label}>{PLACE_KINDS[pt.place]?.icon}</span>}{pt.label}
+            </button>
+            {pt.dungeon && (() => {
+              const key = keyDocs[pt.dungeon.id];
+              const rooms = key ? docSections(key.data?.doc).filter(x => x.key).length : 0;
+              return (
+                <button className="doc-pt-dungeon" onClick={() => openDungeonKey(pt.dungeon)}
+                  title={key ? `${pt.dungeon.name}: ${rooms} room${rooms === 1 ? '' : 's'} in its key — open the key beside the page` : `${pt.dungeon.name} has no key yet — write one`}>
+                  ⚔️{key ? ` ${rooms}` : '+'}
+                </button>
+              );
+            })()}
+          </div>
+        ))}
+        {access !== 'view' && heads.length > 1 && (unnumbered > 0 || dupes.length > 0) && (
+          <button className="doc-pt-renumber" onClick={() => numberPoints(points)}
+            title="Put 1., 2., 3.… in front of these headings in the order they're written (matches the numbers on a map)">
+            {unnumbered && !dupes.length ? `Number them 1–${heads.length}` : 'Renumber in order'}
+          </button>
+        )}
+      </div>
+    );
+  };
+  const subPoints = pos => (
+    <>
+      <button className={`doc-loc-points doc-sub-toggle${subOpen.has(pos) ? ' open' : ''}`}
+        onClick={() => setSubOpen(o => { const n = new Set(o); n.has(pos) ? n.delete(pos) : n.add(pos); return n; })}>
+        {subOpen.has(pos) ? '▾' : '▸'} {subsByPos.get(pos).length} places inside
+      </button>
+      {subOpen.has(pos) && pointList(subsByPos.get(pos))}
+    </>
+  );
+  const setPointIcon = (pos, icon) => {
+    if (!editor || access === 'view') return;
+    const node = editor.state.doc.nodeAt(pos);
+    if (!node?.isTextblock) return;
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, icon: icon || null }));
+  };   // settlements whose points of interest are shown
   const toggleLocTag = (loc, tagId) => {
     const cur = loc.tags || [];
     setLineTags(loc.blockPos, cur.includes(tagId) ? cur.filter(t => t !== tagId) : [...cur, tagId]);
@@ -803,7 +991,7 @@ export default function DocumentPage() {
   const tagUsage = useMemo(() => { const m = new Map(); for (const l of locs) for (const t of l.tags) m.set(t, (m.get(t) || 0) + 1); return m; }, [locs]);
   useEffect(() => {
     if (!tagFilter) return;
-    const ok = tagFilter === 'unplaced' ? unplaced.length : tagFilter === 'untagged' ? true
+    const ok = tagFilter === 'unplaced' ? unplaced.length : tagFilter === 'untagged' || tagFilter.startsWith('type:') ? true
       : tagFilter.startsWith('set:') ? tagSets.some(x => x.id === tagFilter.slice(4)) : tagIdx.has(tagFilter.slice(4));
     if (!ok) setTagFilter('');
   }, [tagFilter, tagSets, tagIdx, unplaced.length]);
@@ -1109,6 +1297,7 @@ export default function DocumentPage() {
               </button>
               {tagMenuFor === 'toolbar' && (
                 <TagMenu tagSets={tagSets} selected={cursorLoc.tags} title={cursorLoc.name || 'This location'}
+                  place={cursorLoc.place} placeKinds={PLACE_KINDS} onPlace={k => setLocPlace(cursorLoc, k)}
                   onToggle={tid => toggleLocTag(cursorLoc, tid)} onAddTag={(t, where) => addTag(t, where, cursorLoc)}
                   onManage={() => { setTagMenuFor(null); setTagManager(true); }} onClose={() => setTagMenuFor(null)} />
               )}
@@ -1253,6 +1442,7 @@ export default function DocumentPage() {
                   <button className={`doc-outline-item lvl${g.head.level}${g.head.pos === activePos ? ' active' : ''}${hiddenActive ? ' has-active' : ''}`}
                     title={g.head.text} onClick={() => goTo(g.head.pos)}>
                     {g.head.place && <span className={`doc-outline-place place-${g.head.place}`} title={PLACE_KINDS[g.head.place]?.label}>{PLACE_KINDS[g.head.place]?.icon}</span>}
+                    {g.head.icon && <span className="doc-outline-place">{g.head.icon}</span>}
                     {g.head.text}
                   </button>
                   {isFolded && <span className="doc-outline-count" title={`${g.children.length} sections hidden`}>{g.children.length}</span>}
@@ -1261,12 +1451,25 @@ export default function DocumentPage() {
                       title={`${regionCount(g.head.pos)} location${regionCount(g.head.pos) === 1 ? '' : 's'} in ${g.head.text} — show them`}>⬡ {regionCount(g.head.pos)}</button>
                   )}
                 </div>
+                {g.head.level === 2 && subsByPos.has(g.head.pos) && subPoints(g.head.pos)}
                 {!isFolded && g.children.map(c => (
-                  <button key={c.pos} className={`doc-outline-item lvl2 nested${c.level === 3 ? ' deep' : ''}${c.pos === activePos ? ' active' : ''}`}
-                    title={c.text} onClick={() => goTo(c.pos)}>
-                    {c.place && <span className={`doc-outline-place place-${c.place}`} title={PLACE_KINDS[c.place]?.label}>{PLACE_KINDS[c.place]?.icon}</span>}
-                    {c.text}
-                  </button>
+                  <div key={c.pos} className="doc-outline-sub">
+                    <div className="doc-outline-row">
+                      <button className={`doc-outline-item lvl2 nested${c.level === 3 ? ' deep' : ''}${c.pos === activePos ? ' active' : ''}`}
+                        title={c.text} onClick={() => goTo(c.pos)}>
+                        {c.place && <span className={`doc-outline-place place-${c.place}`} title={PLACE_KINDS[c.place]?.label}>{PLACE_KINDS[c.place]?.icon}</span>}
+                        {c.icon && <span className="doc-outline-place">{c.icon}</span>}
+                        {c.text}
+                      </button>
+                      {subsByPos.has(c.pos) && (
+                        <button className={`doc-loc-points${subOpen.has(c.pos) ? ' open' : ''}`} title={`${subsByPos.get(c.pos).length} places inside — show them`}
+                          onClick={() => setSubOpen(o => { const n = new Set(o); n.has(c.pos) ? n.delete(c.pos) : n.add(c.pos); return n; })}>
+                          {subOpen.has(c.pos) ? '▾' : '▸'} {subsByPos.get(c.pos).length}
+                        </button>
+                      )}
+                    </div>
+                    {subOpen.has(c.pos) && subsByPos.has(c.pos) && pointList(subsByPos.get(c.pos))}
+                  </div>
                 ))}
               </div>
             );
@@ -1291,13 +1494,22 @@ export default function DocumentPage() {
                     title={l.kind === 'todo'
                       ? `Not on the map yet${l.heading ? ` (under “${l.heading}”)` : ''}. Click to go there, then click a hex on the map beside the page to place it.`
                       : `Hex ${l.codeNow}${l.name ? ` — ${l.name}` : ''}${l.heading ? ` (under “${l.heading}”)` : ''}${l.positions.length > 1 ? ` · mentioned ${l.positions.length} times (click again for the next)` : ''}`}>
+                    {l.place && <span className={`doc-loc-type type-${l.place}`} title={PLACE_KINDS[l.place]?.label}>{PLACE_KINDS[l.place]?.icon}</span>}
                     <b>{l.kind === 'todo' ? 'XXYY' : l.codeNow}</b>
                     {(l.name || l.heading) && <span className={`doc-outline-hexwhere${l.name ? ' named' : ''}`}> {l.name || l.heading}</span>}
                     {l.positions?.length > 1 && <span className="doc-outline-hexn">×{l.positions.length}</span>}
                     {showRegion && l.region && <span className="doc-loc-region"> · {l.region.name}</span>}
                   </button>
+                  {l.points?.length > 0 && (
+                    <button className={`doc-loc-points${pointsOpen.has(l.key) ? ' open' : ''}`} title={`${l.points.length} ${l.place === 'settlement' ? 'place' : 'area'}${l.points.length === 1 ? '' : 's'} in ${l.name || 'here'}`}
+                      onClick={() => setPointsOpen(o => { const n = new Set(o); n.has(l.key) ? n.delete(l.key) : n.add(l.key); return n; })}>
+                      {pointsOpen.has(l.key) ? '▾' : '▸'} {l.points.length}
+                    </button>
+                  )}
+                  {l.points?.length > 0 && pointsOpen.has(l.key) && pointList(l.points)}
                   {tagMenuFor === menuKey && (
                     <TagMenu tagSets={tagSets} selected={l.tags} title={l.name || (l.kind === 'todo' ? 'Unplaced location' : `Hex ${l.codeNow}`)}
+                      place={l.place} placeKinds={PLACE_KINDS} onPlace={k => setLocPlace(l, k)}
                       onToggle={tid => toggleLocTag(l, tid)} onAddTag={(t, where) => addTag(t, where, l)}
                       onManage={() => { setTagMenuFor(null); setTagManager(true); }} onClose={() => setTagMenuFor(null)} />
                   )}
@@ -1305,6 +1517,7 @@ export default function DocumentPage() {
               );
             };
             const count = pick => locs.filter(pick).length;
+            const nestedPlaces = [...subsByPos.values()].flat().filter(p => p.place);   // typed places inside settlements and dungeons
             let body;
             if (setOf) {
               // One group per tag in the set; a complete set shows what's missing
@@ -1332,6 +1545,7 @@ export default function DocumentPage() {
               );
             } else {
               const shownLocs = locs.filter(l => !tagFilter ? true : tagFilter === 'unplaced' ? l.kind === 'todo'
+                : tagFilter.startsWith('type:') ? (l.place || 'hex') === tagFilter.slice(5)
                 : tagFilter === 'untagged' ? !l.tags.length : l.tags.includes(tagFilter.slice(4)));
               // Grouped by region (the Heading 1 above each location), in the order they're written
               const ordered = [...shownLocs].sort((a, b) => (a.defPos ?? a.pos) - (b.defPos ?? b.pos));
@@ -1342,7 +1556,19 @@ export default function DocumentPage() {
                 byRegion.get(rk).items.push(l);
               }
               const anyRegion = groups.some(g => g.region);
-              body = !shownLocs.length ? <div className="adv-muted" style={{ paddingLeft: 12 }}>No locations here.</div>
+              const inside = tagFilter.startsWith('type:') && tagFilter !== 'type:hex'
+                ? [...subsByPos.values()].flat().filter(p => p.place === tagFilter.slice(5)) : [];
+              const insideList = inside.length > 0 && (
+                <div className="doc-inside">
+                  <div className="doc-taggroup-head">Inside other places</div>
+                  {inside.map(p => (
+                    <button key={p.pos} className="doc-outline-item doc-loc-point" onClick={() => goTo(p.pos)} title={`${p.name} — in ${p.parent}`}>
+                      <span className={`doc-loc-type type-${p.place}`}>{PLACE_KINDS[p.place]?.icon}</span>{p.name} <span className="doc-loc-region">· {p.parent}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+              body = !shownLocs.length ? (insideList || <div className="adv-muted" style={{ paddingLeft: 12 }}>No locations here.</div>)
                 : !anyRegion ? ordered.map(l => row(l, 'all'))
                 : groups.map(g => {
                   const isFolded = !regionOpen.has(g.key);
@@ -1362,6 +1588,7 @@ export default function DocumentPage() {
                     </div>
                   );
                 });
+              if (insideList && shownLocs.length) body = <>{body}{insideList}</>;
             }
             return (
               <div className="doc-outline-hexes">
@@ -1370,6 +1597,15 @@ export default function DocumentPage() {
                     <option value="">All locations ({locs.length})</option>
                     {unplaced.length > 0 && <option value="unplaced">Not on the map yet — XXYY ({unplaced.length})</option>}
                     {tagSets.length > 0 && <option value="untagged">No tags ({count(l => !l.tags.length)})</option>}
+                    {(locs.some(l => l.place) || nestedPlaces.length > 0) && (
+                      <optgroup label="Kind of place">
+                        {Object.entries(PLACE_KINDS).map(([k, v]) => {
+                          const n = count(l => l.place === k) + nestedPlaces.filter(p => p.place === k).length;
+                          return n > 0 && <option key={k} value={`type:${k}`}>{v.icon} {v.plural} ({n})</option>;
+                        })}
+                        {count(l => !l.place) > 0 && <option value="type:hex">⬡ Other hex locations ({count(l => !l.place)})</option>}
+                      </optgroup>
+                    )}
                     {tagSets.map(set => (
                       <optgroup key={set.id} label={setLabel(set)}>
                         <option value={`set:${set.id}`}>All {set.name.toLowerCase()}{set.checklist ? ` (${set.tags.filter(t => tagUsage.get(t.id)).length}/${set.tags.length})` : ''}</option>

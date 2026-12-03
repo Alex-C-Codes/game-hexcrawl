@@ -603,3 +603,57 @@ body.doc-resizing { cursor: col-resize; user-select: none; }
 .doc-loc-region { color: #6a6050; font-size: 0.7rem; }
 .doc-region-badge { flex: none; margin-left: 4px; background: none; border: 1px solid #2e4a2e; border-radius: 8px; color: #8ab87a; cursor: pointer; font-family: Georgia, serif; font-size: 0.66rem; padding: 0 5px; line-height: 1.5; }
 .doc-region-badge:hover { border-color: #6a9a52; color: #b8e0a4; }
+
+/* Kinds of place in the location list, and settlements' points of interest */
+.doc-loc-type { display: inline-block; width: 1.3em; margin-right: 2px; text-align: center; font-family: system-ui, sans-serif; font-size: 0.85em; }
+.doc-outline-hexitem:has(.type-settlement) b { color: #b8e0a4; }
+.doc-outline-hexitem:has(.type-dungeon) b { color: #f0a890; }
+.doc-outline-hexitem:has(.type-minor_dungeon) b { color: #e0b888; }
+.doc-loc-points { flex: none; background: none; border: 1px solid #2e4a2e; border-radius: 8px; color: #8ab87a; cursor: pointer; font-family: Georgia, serif; font-size: 0.64rem; padding: 0 5px; line-height: 1.5; margin-left: 2px; }
+.doc-loc-points:hover, .doc-loc-points.open { border-color: #6a9a52; color: #b8e0a4; }
+.doc-loc-pointlist { flex-basis: 100%; display: flex; flex-direction: column; margin: 0 0 4px 34px; border-left: 1px solid #2e4a2e; }
+.doc-loc-point { font-size: 0.76rem !important; padding: 1px 8px !important; color: #a8b898 !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-loc-point.lvl4, .doc-loc-point.lvl5, .doc-loc-point.lvl6 { padding-left: 18px !important; }
+.doc-loc-point::before { content: '· '; color: #5a7a4a; }
+.tag-menu-kind { display: flex; flex-wrap: wrap; gap: 3px; padding: 2px 0 6px; margin-bottom: 4px; border-bottom: 1px solid #2a2418; }
+.tag-menu-kind button { background: #0e0c0a; border: 1px solid #3a3020; border-radius: 10px; color: #8a8070; cursor: pointer; font-family: Georgia, serif; font-size: 0.7rem; padding: 1px 7px; }
+.tag-menu-kind button.on { color: #f0d890; border-color: #c9a84c; background: rgba(201,168,76,0.1); }
+/* a location's type on a plain line shows as a small label too */
+.doc-body p[data-place]::after { content: attr(data-place-label); display: inline-block; vertical-align: middle; margin-left: 8px; padding: 0 6px; font-size: 0.6rem; letter-spacing: 0.12em; text-transform: uppercase; border-radius: 3px; border: 1px solid; line-height: 1.5; }
+
+/* Emojis on points of interest */
+.doc-body [data-icon]::before { content: attr(data-icon); display: inline-block; margin-right: 0.35em; font-style: normal; font-family: system-ui, sans-serif; font-size: 0.9em; }
+.doc-loc-pointrow { display: flex; align-items: center; gap: 2px; min-width: 0; padding-left: 4px; }
+.doc-loc-pointrow.lvl4, .doc-loc-pointrow.lvl5, .doc-loc-pointrow.lvl6 { padding-left: 16px; }
+.doc-loc-pointrow .doc-loc-point { flex: 1; min-width: 0; padding-left: 4px !important; }
+.doc-loc-point::before { content: none; }
+.emoji-btn.emoji-mini { width: 22px; height: 20px; font-size: 0.78rem; background: none; border-color: transparent; }
+.emoji-btn.emoji-mini:hover, .emoji-btn.emoji-mini.open { border-color: #4a6a3a; }
+.emoji-btn.emoji-mini .emoji-btn-empty { font-size: 0.68rem; color: #4a6a3a; }
+.doc-loc-pointicon { width: 22px; text-align: center; font-size: 0.78rem; color: #5a7a4a; }
+
+/* Emojis on points of interest */
+.doc-body [data-icon]::before { content: attr(data-icon); display: inline-block; margin-right: 0.35em; font-style: normal; font-family: system-ui, sans-serif; font-size: 0.9em; }
+.doc-loc-pointrow { display: flex; align-items: center; gap: 2px; min-width: 0; padding-left: 4px; }
+.doc-loc-pointrow.lvl4, .doc-loc-pointrow.lvl5, .doc-loc-pointrow.lvl6 { padding-left: 16px; }
+.doc-loc-pointrow .doc-loc-point { flex: 1; min-width: 0; padding-left: 4px !important; }
+.doc-loc-point::before { content: none; }
+.emoji-btn.emoji-mini { width: 22px; height: 20px; font-size: 0.78rem; background: none; border-color: transparent; }
+.emoji-btn.emoji-mini:hover, .emoji-btn.emoji-mini.open { border-color: #4a6a3a; }
+.emoji-btn.emoji-mini .emoji-btn-empty { font-size: 0.68rem; color: #4a6a3a; }
+.doc-loc-pointicon { width: 22px; text-align: center; font-size: 0.78rem; color: #5a7a4a; }
+
+/* Numbered points of interest */
+.doc-pt-num { flex: none; min-width: 20px; height: 17px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9px;
+  background: #1d1708; border: 1px solid #5a4a20; color: #f0d890; font-size: 0.66rem; padding: 0 4px; font-family: Georgia, serif; }
+.doc-pt-num.none { background: none; border-style: dashed; border-color: #3a3020; color: #6a6050; }
+.doc-pt-num.dupe { border-color: #a05040; color: #f0a890; }
+.doc-pt-renumber { align-self: flex-start; margin: 4px 0 2px 6px; background: none; border: 1px dashed #4a3c20; border-radius: 10px; color: #c9a84c; cursor: pointer; font-family: Georgia, serif; font-size: 0.7rem; padding: 1px 8px; }
+.doc-pt-renumber:hover { border-color: #c9a84c; }
+.doc-outline-sub .doc-outline-row .doc-outline-item { flex: 1; min-width: 0; }
+.doc-outline-sub .doc-loc-pointlist { margin-left: 30px; }
+.doc-sub-toggle { margin: 2px 0 2px 22px; }
+.doc-pt-dungeon { flex: none; background: none; border: 1px solid #5a3a30; border-radius: 8px; color: #e0a890; cursor: pointer; font-family: Georgia, serif; font-size: 0.64rem; padding: 0 5px; line-height: 1.5; margin-left: 2px; }
+.doc-pt-dungeon:hover { border-color: #a05a48; color: #f0c0a8; }
+.doc-inside { margin-top: 8px; padding-top: 4px; border-top: 1px solid #2a2418; display: flex; flex-direction: column; }
+.doc-inside .doc-loc-point::before { content: none; }
