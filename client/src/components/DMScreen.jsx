@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import DocView from './DocView';
 import DungeonView from './DungeonView';
 import { PLACE_KINDS } from '../lib/docExtensions';
+import { tagIndex, locationsFromDocJSON, hexesWithTag, setLabel } from '../lib/locations';
 
 // The DM screen: the adventure's documents and dungeons, beside the map during
 // play. Tabs flip between them; a document's hex links point the map at that
@@ -11,7 +12,15 @@ import { PLACE_KINDS } from '../lib/docExtensions';
 // hexMap: { id, origin } · partyHex: { q, r } | null
 // onHex(q, r): show a hex on the session map
 // request: { tab, hexId?, nonce } — open a tab (and find a hex link in it)
-export default function DMScreen({ docs, dungeons, adventureId, hexMap, partyHex, hexLabel, onHex, request, width, onWidth, onClose }) {
+const NO_TAGS = [];
+export default function DMScreen({ docs, dungeons, adventureId, hexMap, partyHex, hexLabel, onHex, request, width, onWidth, onClose, tagSets = NO_TAGS, onHighlight }) {
+  // Tags: highlight every hex with a tag (or any tag in a set) across all the screen's documents
+  const [highlight, setHighlight] = useState('');
+  const tagIdx = useMemo(() => tagIndex(tagSets), [tagSets]);
+  const allLocs = useMemo(() => docs.flatMap(d => locationsFromDocJSON(d.data?.doc)), [docs]);
+  const lit = useMemo(() => hexesWithTag(allLocs, tagSets, highlight), [allLocs, tagSets, highlight]);
+  useEffect(() => { onHighlight?.(lit); }, [lit]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onHighlight?.(new Set()), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [tab, setTab] = useState(() => { try { return localStorage.getItem('hx_dmscreen_tab') || null; } catch { return null; } });
   const bodyRef = useRef(null);
   const tabs = useMemo(() => [
@@ -104,6 +113,21 @@ export default function DMScreen({ docs, dungeons, adventureId, hexMap, partyHex
         <span style={{ flex: 1 }} />
         <button className="adv-btn small" onClick={onClose} title="Hide the DM screen (D)">Close</button>
       </div>
+      {tagSets.length > 0 && (
+        <div className="dm-screen-highlight">
+          <span>🏷</span>
+          <select value={highlight} onChange={e => setHighlight(e.target.value)} title="Light up these locations on the map">
+            <option value="">Highlight a tag on the map…</option>
+            {tagSets.map(set => (
+              <optgroup key={set.id} label={setLabel(set)}>
+                <option value={`set:${set.id}`}>All {set.name.toLowerCase()}</option>
+                {set.tags.map(t => <option key={t.id} value={`tag:${t.id}`}>{t.icon} {t.name}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          {highlight && <span className="adv-muted">{lit.size} hex{lit.size === 1 ? '' : 'es'}</span>}
+        </div>
+      )}
       <div className="dm-screen-tabs">
         {tabs.map(t => (
           <button key={t.key} className={`${current?.key === t.key ? 'active' : ''} ${t.kind}`} onClick={() => setTab(t.key)} title={t.label}>
@@ -137,7 +161,7 @@ export default function DMScreen({ docs, dungeons, adventureId, hexMap, partyHex
             <a className="adv-btn small" href={`/create/document?id=${current.item.id}`} target="_blank" rel="noreferrer" title="Edit this document in a new tab">Edit ↗</a>
           </div>
           <div className="dm-screen-body" ref={bodyRef}>
-            <DocView key={current.item.id} doc={current.item.data?.doc || ''} hexMap={hexMap} onLinkClick={onLink} className="dm-screen-doc" />
+            <DocView key={current.item.id} doc={current.item.data?.doc || ''} hexMap={hexMap} onLinkClick={onLink} className="dm-screen-doc" getTag={id => tagIdx.get(id)} />
           </div>
         </>
       )}

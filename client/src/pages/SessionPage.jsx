@@ -187,6 +187,20 @@ export default function SessionPage() {
     return b ? { id: bid, name: b.name, data: b.data } : null;
   }).filter(Boolean), [screenDungeonIds, dm, liveItems]);
   const screenHexMap = useMemo(() => (dm?.hexmap ? { id: dm.hexmap.id, origin: mapOrigin(dm.hexmap.data) } : null), [dm]);
+  // Location tags live with the hex map: read the current list (falling back to the published copy)
+  const [liveTagSets, setLiveTagSets] = useState(null);
+  useEffect(() => {
+    if (!dm?.hexmap?.id) return undefined;
+    let live = true;
+    const load = () => getById(dm.hexmap.id).then(it => live && setLiveTagSets(it?.data?.tagSets || null)).catch(() => {});
+    load();
+    window.addEventListener('focus', load);
+    return () => { live = false; window.removeEventListener('focus', load); };
+  }, [dm?.hexmap?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const screenTagSets = useMemo(() => liveTagSets || dm?.hexmap?.data?.tagSets || [], [liveTagSets, dm]);
+  const [highlightHexes, setHighlightHexesRaw] = useState(() => new Set());
+  // Only re-draw when the highlighted hexes actually change
+  const setHighlightHexes = useCallback(next => setHighlightHexesRaw(prev => (prev.size === next.size && [...next].every(k => prev.has(k)) ? prev : next)), []);
   const docMentions = useMemo(() => (dm?.hexmap ? hexMentions(screenDocs, dm.hexmap.id) : new Map()), [screenDocs, dm]);
   // A hex link clicked on the DM screen: show that hex on the map
   const showHexFromScreen = (q, r) => {
@@ -600,7 +614,15 @@ export default function SessionPage() {
     ? { layerId: plan.layerId, points: [{ q: state.party.q, r: state.party.r }, ...plan.points] } : null), [plan, state?.party]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const articleHtml = useMemo(() => (article ? sanitizeHtml(article.html) : ''), [article]);
-  const pinsOverlay = useMemo(() => state?.pins || [], [state?.pins]);
+  const pinsOverlay = useMemo(() => {
+    const quest = state?.pins || [];
+    if (playerView || !highlightHexes.size || !dm?.hexmap) return quest;
+    const lit = [...highlightHexes].filter(k => k.startsWith(dm.hexmap.id + ':')).flatMap(k => {
+      const [q, r] = k.slice(dm.hexmap.id.length + 1).split(',').map(Number);
+      return layers.map(l => ({ id: `hl:${l.id}:${q},${r}`, layerId: l.id, q, r, color: '#e060d0' }));
+    });
+    return [...quest, ...lit];
+  }, [state?.pins, highlightHexes, playerView, dm, layers]);
 
   // ── Dungeon (when the party is inside one) ──
   const inDungeon = state?.inDungeon || null;
@@ -805,7 +827,7 @@ export default function SessionPage() {
           <DMScreen docs={screenDocs} dungeons={screenDungeons} hexMap={screenHexMap}
             partyHex={state.party && !inDungeon ? state.party : null}
             hexLabel={p => (screenHexMap ? hexCode(screenHexMap.origin, p.q, p.r) : `${p.q}, ${p.r}`)}
-            adventureId={adventure.id}
+            adventureId={adventure.id} tagSets={screenTagSets} onHighlight={setHighlightHexes}
             onHex={showHexFromScreen} request={screenReq} width={screenW} onWidth={setScreenW} onClose={() => setScreenOpen(false)} />
         )}
 

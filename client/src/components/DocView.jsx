@@ -3,13 +3,13 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import { Placeholder, CharacterCount } from '@tiptap/extensions';
-import { makeLibLink, makeEntryEmbed, Callout, openPath, ListSeries, NumberedHeadings, TableResizing, makeHexRef, HeadingPlace } from '../lib/docExtensions';
+import { makeLibLink, makeEntryEmbed, Callout, openPath, ListSeries, NumberedHeadings, TableResizing, makeHexRef, HeadingPlace, makeLocationTags } from '../lib/docExtensions';
 import { LinkCard, EntryEmbedView } from './LinkCard';
 import '../pages/doc.css';
 
 // The one list of editor features, shared by the document editor and every
 // read-only view, so a document looks the same wherever it's shown.
-export function docExtensions(getItems, placeholder, hexOptions) {
+export function docExtensions(getItems, placeholder, hexOptions, tagOptions) {
   return [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true, HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } } }),
     TableKit.configure({ table: { resizable: false } }),
@@ -23,16 +23,19 @@ export function docExtensions(getItems, placeholder, hexOptions) {
     makeLibLink(getItems),
     makeEntryEmbed(EntryEmbedView),
     makeHexRef(hexOptions),
+    makeLocationTags(tagOptions),
   ];
 }
 
 // Read-only view of a document (or a slice of one), with link pop-ups.
 // Clicking a link opens the item in a new tab, unless onLinkClick(kind, id)
 // handles it (returns true). hexMap ({ id, origin }) keeps hex numbers live.
-export default function DocView({ doc, compact, hexMap, onLinkClick, className }) {
+export default function DocView({ doc, compact, hexMap, onLinkClick, className, getTag }) {
   const hexMapRef = useRef(hexMap);
   hexMapRef.current = hexMap;
-  const editor = useEditor({ extensions: docExtensions(() => [], null, { getHexMap: () => hexMapRef.current || null }), editable: false, content: doc || '', editorProps: { attributes: { class: 'doc-body' } } });
+  const getTagRef = useRef(getTag);
+  getTagRef.current = getTag;
+  const editor = useEditor({ extensions: docExtensions(() => [], null, { getHexMap: () => hexMapRef.current || null }, getTag ? { getTag: id => getTagRef.current?.(id) } : undefined), editable: false, content: doc || '', editorProps: { attributes: { class: 'doc-body' } } });
   useEffect(() => { if (editor && doc) editor.commands.setContent(doc, { emitUpdate: false }); }, [editor, doc]);
   const [hover, setHover] = useState(null);
   const timer = useRef(null);

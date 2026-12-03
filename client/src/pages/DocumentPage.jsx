@@ -4,8 +4,10 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { getById, upsert, saveIfUnchanged, myAccess, myEmail } from '../lib/storage';
 import { joinItemRoom } from '../lib/presence';
 import ShareDialog from '../components/ShareDialog';
+import { TagMenu, TagManager } from '../components/TagMenu';
+import { tagIndex, newTagId, hexesWithTag, setLabel } from '../lib/locations';
 import { getLibraryList } from '../lib/itemCache';
-import { CALLOUTS, LINK_KINDS, cleanPastedHtml, docSections, dungeonMarkers, CREATABLE, EMBEDDABLE, openPath, numberedLists, PLACE_KINDS } from '../lib/docExtensions';
+import { CALLOUTS, LINK_KINDS, cleanPastedHtml, docSections, dungeonMarkers, CREATABLE, EMBEDDABLE, openPath, numberedLists, PLACE_KINDS, refreshLocationTags } from '../lib/docExtensions';
 import { invalidateItem, getItemCached, onItemChanged } from '../lib/itemCache';
 import { mapOrigin, hexCode, hexAtCursor, hexDetails, loadBiomes } from '../lib/hexcoords';
 import HexmapView, { focusHex } from '../components/HexmapView';
@@ -17,11 +19,6 @@ import './doc.css';
 
 const STYLES = [['p', 'Normal text'], ['1', 'Heading 1'], ['2', 'Heading 2'], ['3', 'Heading 3']];
 const EMBED_KINDS = new Set(EMBEDDABLE);
-const firstGrapheme = str => {
-  try { return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(str)][0]?.segment || ''; } catch { return [...str][0] || ''; }
-};
-// Emojis offered for grouping hex locations in the outline (any emoji can be typed too)
-const HEX_ICONS = ['⭐', '🚩', '🏰', '🏘', '🛖', '⛪', '🗼', '🗝', '🕳', '🗿', '💀', '⚔️', '🐉', '💎', '✨', '📜', '❓', '🏕', '⚓', '🌲', '⛰', '🌊', '🔥', '🛤'];
 
 // Everything a document links to or shows — people it's shared with can view these too
 function docLinkedIds(doc, meta) {
@@ -48,6 +45,12 @@ export default function DocumentPage() {
   const [id, setId] = useState(() => contentId || crypto.randomUUID());
   const [name, setName] = useState('Untitled Document');
   const [status, setStatus] = useState('saved');       // saved | dirty | saving | error
+  // Every edit bumps these: the autosave timer restarts on each one, and a save
+  // only counts as "saved" if nothing changed while it was on its way
+  const editRev = useRef(0);
+  const [dirtyN, setDirtyN] = useState(0);
+  const dirtySince = useRef(0);
+  const markDirty = (edited = true) => { if (edited) editRev.current++; if (!dirtySince.current) dirtySince.current = Date.now(); setStatus('dirty'); setDirtyN(n => n + 1); };
   const [mode, setMode] = useState(contentId ? 'read' : 'edit');
   const [outline, setOutline] = useState([]);
   const [hover, setHover] = useState(null);            // { id, kind, label, x, y }
@@ -85,6 +88,7 @@ export default function DocumentPage() {
   // Also the hex map that "#0142" hex numbers in this document point at.
   const [meta, setMeta] = useState({});
   const [hexNotice, setHexNotice] = useState(false);
+  const tagIndexRef = useRef(new Map());   // tag id → { icon, name, setName } for the editor's tag icons
   const hexMapRef = useRef(null);          // { id, origin } of this document's hex map
   const loneMapRef = useRef(null);         // the only hex map in the library, if there's just one
   // A shared document's map belongs to its owner, so it isn't in your library list
@@ -141,7 +145,7 @@ export default function DocumentPage() {
     return () => { window.__docShowHexMap = null; };
   }, []);
 
-  const setHexMap = (mapId) => { setMeta(m => ({ ...m, hexmapId: mapId || undefined })); setHexNotice(false); if (loadedRef.current) setStatus('dirty'); };
+  const setHexMap = (mapId) => { setMeta(m => ({ ...m, hexmapId: mapId || undefined })); setHexNotice(false); if (loadedRef.current) markDirty(); };
 
   const extensions = useMemo(() => docExtensions(() => libraryRef.current,
     'Start writing… Type @ to link a creature, item, spell, dungeon or anything else in your library. Type #0142 to link a hex.', {
@@ -151,7 +155,7 @@ export default function DocumentPage() {
         return null;
       },
       onNeedMap: () => setHexNotice(true),
-    }), []);
+    }, { getTag: id => tagIndexRef.current.get(id) }), []);
   const [owner, setOwner] = useState(null);          // the dungeon this key belongs to
   const attach = searchParams.get('attach');           // "battlemap:<id>" — open or create that dungeon's key
   useEffect(() => {
@@ -193,7 +197,7 @@ export default function DocumentPage() {
     shouldRerenderOnTransaction: true,
     editable: !contentId,
     editorProps: { transformPastedHTML: cleanPastedHtml, attributes: { class: 'doc-body' } },
-    onUpdate: ({ editor: ed }) => { updateOutline(ed); if (loadedRef.current) setStatus('dirty'); },
+    onUpdate: ({ editor: ed }) => { updateOutline(ed); if (loadedRef.current) markDirty(); },
     onCreate: ({ editor: ed }) => updateOutline(ed),
   });
 
@@ -245,12 +249,12 @@ export default function DocumentPage() {
       setConflict(null);
       myAccess(item).then(a => { if (!live) return; setAccess(a); if (a === 'view') setMode('read'); });
       setName(item.name || 'Untitled Document');
-      setMeta({ attachedTo: item.data?.attachedTo, role: item.data?.role, hexmapId: item.data?.hexmapId, hexIcons: item.data?.hexIcons || {} });
+      setMeta({ attachedTo: item.data?.attachedTo, role: item.data?.role, hexmapId: item.data?.hexmapId, hexIcons: item.data?.hexIcons || {}, tagSets: item.data?.tagSets });
       editor.commands.setContent(item.data?.doc || item.data?.html || '', { emitUpdate: false });
       const wasArticle = item.type === 'article';
       updateOutline(editor);
       loadedRef.current = true;
-      setStatus(wasArticle ? 'dirty' : 'saved');   // an old article is saved straight back as a document
+      if (wasArticle) markDirty(); else setStatus('saved');   // an old article is saved straight back as a document
       // Opened from a hex map's "Mentioned in" list: show where that hex is written about
       const hx = hexParamRef.current;
       if (hx) setTimeout(() => {
@@ -271,18 +275,19 @@ export default function DocumentPage() {
   // saved since this copy was loaded; otherwise you choose whose version to keep.
   const save = useCallback(async (force) => {
     if (!editor) return;
+    const rev = editRev.current;   // edits made while this save is on its way are saved next time
     setStatus('saving');
     try {
       const doc = editor.getJSON();
       const res = await saveIfUnchanged({ id, type: 'document', name: name.trim() || 'Untitled Document',
         linkedIds: docLinkedIds(doc, meta),
-        data: { ...(meta.attachedTo ? { attachedTo: meta.attachedTo, role: meta.role } : {}), ...(meta.hexmapId ? { hexmapId: meta.hexmapId } : {}), ...(Object.keys(meta.hexIcons || {}).length ? { hexIcons: meta.hexIcons } : {}), doc, words: editor.storage.characterCount?.words?.() ?? 0 } },
+        data: { ...(meta.attachedTo ? { attachedTo: meta.attachedTo, role: meta.role } : {}), ...(meta.hexmapId ? { hexmapId: meta.hexmapId } : {}), ...(Object.keys(meta.hexIcons || {}).length ? { hexIcons: meta.hexIcons } : {}), ...(!meta.hexmapId && meta.tagSets?.length ? { tagSets: meta.tagSets } : {}), doc, words: editor.storage.characterCount?.words?.() ?? 0 } },
         force === true ? null : loadedAtRef.current);
       if (res.conflict) { setConflict(res.conflict); setStatus('conflict'); return; }
       loadedAtRef.current = res.item.updatedAt;
       roomRef.current?.saved(res.item.updatedAt);
       setConflict(null);
-      setStatus('saved');
+      if (editRev.current !== rev) markDirty(false); else { dirtySince.current = 0; setStatus('saved'); }
       if (!contentId) setSearchParams({ id }, { replace: true });
     } catch (e) {
       setStatus(/check constraint|type_check/i.test(e.message || '') ? 'needs-migration' : /permission|row-level security/i.test(e.message || '') ? 'no-permission' : 'error');
@@ -295,7 +300,7 @@ export default function DocumentPage() {
     loadedRef.current = false;
     loadedAtRef.current = item.updatedAt;
     setName(item.name || 'Untitled Document');
-    setMeta(m => ({ ...m, hexmapId: item.data?.hexmapId, hexIcons: item.data?.hexIcons || {} }));
+    setMeta(m => ({ ...m, hexmapId: item.data?.hexmapId, hexIcons: item.data?.hexIcons || {}, tagSets: item.data?.tagSets }));
     const sel = editor.state.selection.from;
     editor.commands.setContent(item.data?.doc || '', { emitUpdate: false });
     try { editor.commands.setTextSelection(Math.min(sel, editor.state.doc.content.size - 1)); } catch { /* past the end */ }
@@ -335,9 +340,11 @@ export default function DocumentPage() {
   useEffect(() => { if (!lastSaver) return undefined; const t = setTimeout(() => setLastSaver(null), 6000); return () => clearTimeout(t); }, [lastSaver]);
   useEffect(() => {
     if (status !== 'dirty' || access === 'view') return;
-    const t = setTimeout(save, 1200);
+    // 1.2 s after you stop typing, and never more than 8 s after the first unsaved change
+    const wait = Math.max(0, Math.min(1200, 8000 - (Date.now() - (dirtySince.current || Date.now()))));
+    const t = setTimeout(save, wait);
     return () => clearTimeout(t);
-  }, [status, save]);
+  }, [status, save, dirtyN]);
 
   // Link pop-ups: hover to preview, click (or Ctrl/⌘-click while editing) to pin in the side panel
   const linkFromEvent = e => {
@@ -632,8 +639,6 @@ export default function DocumentPage() {
 
   // ── Hex locations in the outline ── every hex this document links to, folded
   // away by default, each with an emoji you choose to sort them into groups
-  const [hexIconFilter, setHexIconFilter] = useState(null);
-  const [iconPicker, setIconPicker] = useState(null);      // key of the hex being given an emoji
   const hexCycle = useRef({});                             // key → which mention a click goes to next
   // A location is written "#0104 Name of the place." — the name is the text
   // after the hex link, up to the first full stop. "#XXYY Name." is a place
@@ -651,8 +656,10 @@ export default function DocumentPage() {
       for (let i = index + 1; i < parent.childCount; i++) { const c = parent.child(i); if (!c.isText) break; str += c.text; if (str.includes('.')) break; }
       return str;
     };
+    let block = null;   // the line being read: { pos, tags }
     docDoc.descendants((n, pos, parent, index) => {
       if (parent === docDoc && n.type.name === 'heading') heading = n.textContent.trim().replace(/\.$/, '') || null;
+      if (n.isTextblock) block = { pos, tags: Array.isArray(n.attrs.tags) ? n.attrs.tags : [] };
       if (n.type.name === 'hexRef') {
         const k = `${n.attrs.map}:${n.attrs.q},${n.attrs.r}`;
         if (!byKey.has(k)) byKey.set(k, { key: k, map: n.attrs.map, q: n.attrs.q, r: n.attrs.r, code: n.attrs.code, heading, mentions: [] });
@@ -661,14 +668,14 @@ export default function DocumentPage() {
         const lead = !before.trim();
         // Only a link that starts its line ("#0104 Name.") or follows a label ("Location: #0104 Name.") names a place
         const named = lead || /[:—–]\s*$/.test(before);
-        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead });
+        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead, blockPos: block?.pos, tags: block?.tags || [] });
         return false;
       }
       if (n.isText) {
         const re = /#XXYY\b/gi; let m;
         while ((m = re.exec(n.text))) {
           const rest = n.text.slice(m.index + 5) + textAfter(parent, index);
-          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest) });
+          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest), blockPos: block?.pos, tags: block?.tags || [] });
         }
       }
       return true;
@@ -677,41 +684,227 @@ export default function DocumentPage() {
       // The mention that names the place: one starting its line, else any with a name
       const def = h.mentions.find(x => x.lead && x.name) || h.mentions.find(x => x.name) || h.mentions[0];
       const rest = h.mentions.filter(x => x !== def);
-      return { ...h, name: def.name, heading: def.heading, positions: [def.pos, ...rest.map(x => x.pos)] };
+      return { ...h, name: def.name, heading: def.heading, blockPos: def.blockPos, tags: def.tags, positions: [def.pos, ...rest.map(x => x.pos)] };
     });
     return { hexLocations, unplaced: todo };
   }, [docDoc]);
   const liveHexCode = h => (hexMapRef.current?.id === h.map ? hexCode(hexMapRef.current.origin, h.q, h.r) : h.code);
-  const hexIcons = meta.hexIcons || {};
-  const setHexIcon = (k, icon) => {
-    setMeta(m => { const next = { ...(m.hexIcons || {}) }; if (icon) next[k] = icon; else delete next[k]; return { ...m, hexIcons: next }; });
-    if (loadedRef.current && access !== 'view') setStatus('dirty');
-    setIconPicker(null);
+
+  // ── Location tags ── the list of sets and tags lives with the hex map (shared
+  // by every document about that world), or with this document if it has no map
+  const [tagFilter, setTagFilter] = useState('');          // '' | 'unplaced' | 'untagged' | 'set:<id>' | 'tag:<id>'
+  const [tagMenuFor, setTagMenuFor] = useState(null);      // which row's tag menu is open
+  const [tagManager, setTagManager] = useState(false);
+  const [tagNote, setTagNote] = useState('');
+  const [mapTagSets, setMapTagSets] = useState(null);
+  const tagPendingRef = useRef(false);   // tag changes not yet saved onto the map
+  useEffect(() => {
+    const mid = meta.hexmapId;
+    if (!mid) { setMapTagSets(null); return undefined; }
+    let live = true;
+    // While your own tag changes are still being saved, the copy coming back
+    // from the server is older than what you've typed: keep yours
+    const load = () => getItemCached(mid).then(it => { if (live && !tagPendingRef.current) setMapTagSets(it?.data?.tagSets || []); });
+    load();
+    const off = onItemChanged(mid, load);
+    return () => { live = false; off(); };
+  }, [meta.hexmapId]);
+  const tagsOnMap = !!meta.hexmapId;
+  const tagSets = useMemo(() => (tagsOnMap ? mapTagSets : meta.tagSets) || [], [tagsOnMap, mapTagSets, meta.tagSets]);
+  const tagIdx = useMemo(() => tagIndex(tagSets), [tagSets]);
+  useEffect(() => { tagIndexRef.current = tagIdx; if (editor) refreshLocationTags(editor.view); }, [tagIdx, editor]);
+  const tagSaveTimer = useRef(null);
+  const tagRevRef = useRef(0);
+  const saveTagSets = next => {
+    if (!tagsOnMap) { setMeta(m => ({ ...m, tagSets: next })); if (loadedRef.current) markDirty(); return; }
+    setMapTagSets(next);
+    tagPendingRef.current = true;
+    const rev = ++tagRevRef.current;
+    clearTimeout(tagSaveTimer.current);
+    const mid = meta.hexmapId;
+    tagSaveTimer.current = setTimeout(async () => {
+      try {
+        const it = await getById(mid);
+        if (!it) throw new Error('map not found');
+        await upsert({ id: it.id, type: it.type, name: it.name, data: { ...it.data, tagSets: next } });
+        setTagNote('');
+      } catch (e) {
+        setTagNote(/permission|row-level/i.test(e.message || '') ? 'Only the map’s owner can change its tags.' : `Couldn’t save tags: ${e.message}`);
+      } finally {
+        if (tagRevRef.current === rev) tagPendingRef.current = false;   // nothing newer typed meanwhile
+      }
+    }, 600);
   };
-  const usedIcons = [...new Set(hexLocations.map(h => hexIcons[h.key]).filter(Boolean))]
-    .sort((a, b) => (HEX_ICONS.indexOf(a) + 1 || 999) - (HEX_ICONS.indexOf(b) + 1 || 999));
-  useEffect(() => { if (hexIconFilter && !usedIcons.includes(hexIconFilter) && !(hexIconFilter === 'unplaced' && unplaced.length)) setHexIconFilter(null); }, [hexIconFilter, usedIcons.join(''), unplaced.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Grouped by emoji (in the palette's order), then by hex number; hexes without one last
-  const hexRows = (hexIconFilter === 'unplaced' ? [] : hexLocations)
-    .filter(h => !hexIconFilter || hexIcons[h.key] === hexIconFilter)
-    .map(h => ({ ...h, icon: hexIcons[h.key] || null, codeNow: liveHexCode(h) }))
-    .sort((a, b) => {
-      const ia = a.icon ? (HEX_ICONS.indexOf(a.icon) + 1 || 900) : 1000, ib = b.icon ? (HEX_ICONS.indexOf(b.icon) + 1 || 900) : 1000;
-      return ia - ib || (a.icon || '').localeCompare(b.icon || '') || String(a.codeNow).localeCompare(String(b.codeNow));
-    });
+  // A document that had its own tags and now uses a map: move them onto the map
+  useEffect(() => {
+    if (!tagsOnMap || mapTagSets === null || !meta.tagSets?.length) return;
+    const have = new Set(mapTagSets.map(x => x.id));
+    saveTagSets([...mapTagSets, ...meta.tagSets.filter(x => !have.has(x.id))]);
+    setMeta(m => ({ ...m, tagSets: undefined }));
+  }, [tagsOnMap, mapTagSets, meta.tagSets]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Put tags on a location's line
+  const setLineTags = (blockPos, tags) => {
+    if (!editor || blockPos == null || access === 'view') return;
+    const node = editor.state.doc.nodeAt(blockPos);
+    if (!node?.isTextblock) return;
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(blockPos, undefined, { ...node.attrs, tags: tags.length ? tags : null }));
+  };
+  const toggleLocTag = (loc, tagId) => {
+    const cur = loc.tags || [];
+    setLineTags(loc.blockPos, cur.includes(tagId) ? cur.filter(t => t !== tagId) : [...cur, tagId]);
+  };
+  const addTag = (tag, where, loc) => {
+    const t = { id: newTagId(), ...tag };
+    let next;
+    if (where.newSetName) next = [...tagSets, { id: newTagId(), name: where.newSetName, checklist: false, tags: [t] }];
+    else if (tagSets.some(x => x.id === where.setId)) next = tagSets.map(x => (x.id === where.setId ? { ...x, tags: [...x.tags, t] } : x));
+    else next = [...tagSets, { id: newTagId(), name: 'Tags', checklist: false, tags: [t] }];
+    saveTagSets(next);
+    tagIndexRef.current = tagIndex(next);
+    if (loc) setLineTags(loc.blockPos, [...(loc.tags || []), t.id]);
+  };
+  // Removing a tag from the list also takes it off this document's lines
+  const changeTagSets = next => {
+    const keep = new Set(tagIndex(next).keys());
+    if (editor) {
+      const tr = editor.state.tr;
+      editor.state.doc.descendants((n, pos) => {
+        if (n.isTextblock && Array.isArray(n.attrs.tags) && n.attrs.tags.some(t => !keep.has(t))) {
+          const left = n.attrs.tags.filter(t => keep.has(t));
+          tr.setNodeMarkup(pos, undefined, { ...n.attrs, tags: left.length ? left : null });
+        }
+        return !n.isTextblock;
+      });
+      if (tr.docChanged) editor.view.dispatch(tr);
+    }
+    saveTagSets(next);
+  };
+
+  // Every location, placed ones by hex number, then #XXYY ones
+  // A line's tags belong to the first location on it; a hex only mentioned in
+  // another place's line has no line of its own to tag
+  const locs = useMemo(() => {
+    const owner = new Map();   // line → { key, pos } of its first location
+    const claim = (blockPos, key, pos) => { if (blockPos == null) return; const o = owner.get(blockPos); if (!o || pos < o.pos) owner.set(blockPos, { key, pos }); };
+    for (const h of hexLocations) claim(h.blockPos, h.key, h.positions[0]);
+    for (const u of unplaced) claim(u.blockPos, u.key, u.pos);
+    const own = l => owner.get(l.blockPos)?.key === l.key;
+    return [
+      ...hexLocations.map(h => ({ ...h, kind: 'hex', codeNow: liveHexCode(h), taggable: own(h), tags: own(h) ? (h.tags || []).filter(t => tagIdx.has(t)) : [] }))
+        .sort((a, b) => String(a.codeNow).localeCompare(String(b.codeNow))),
+      ...unplaced.map(u => ({ ...u, kind: 'todo', taggable: own(u), tags: own(u) ? (u.tags || []).filter(t => tagIdx.has(t)) : [] })),
+    ];
+  }, [hexLocations, unplaced, tagIdx]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tagUsage = useMemo(() => { const m = new Map(); for (const l of locs) for (const t of l.tags) m.set(t, (m.get(t) || 0) + 1); return m; }, [locs]);
+  useEffect(() => {
+    if (!tagFilter) return;
+    const ok = tagFilter === 'unplaced' ? unplaced.length : tagFilter === 'untagged' ? true
+      : tagFilter.startsWith('set:') ? tagSets.some(x => x.id === tagFilter.slice(4)) : tagIdx.has(tagFilter.slice(4));
+    if (!ok) setTagFilter('');
+  }, [tagFilter, tagSets, tagIdx, unplaced.length]);
+
+  // Old emoji groups become tags (in a set called "Emoji groups")
+  useEffect(() => {
+    const icons = meta.hexIcons || {};
+    if (!editor || !loadedRef.current || access === 'view' || !Object.keys(icons).length) return;
+    if (tagsOnMap && mapTagSets === null) return;
+    let sets = tagSets.map(x => ({ ...x, tags: [...x.tags] }));
+    let group = sets.find(x => x.name === 'Emoji groups');
+    if (!group) { group = { id: newTagId(), name: 'Emoji groups', checklist: false, tags: [] }; sets.push(group); }
+    const idFor = {};
+    for (const ic of new Set(Object.values(icons))) {
+      let t = group.tags.find(x => x.icon === ic);
+      if (!t) { t = { id: newTagId(), icon: ic, name: `${ic} group` }; group.tags.push(t); }
+      idFor[ic] = t.id;
+    }
+    sets = sets.map(x => (x.id === group.id ? group : x));
+    saveTagSets(sets);
+    tagIndexRef.current = tagIndex(sets);
+    const tr = editor.state.tr;
+    for (const h of locs) {
+      const ic = icons[h.key];
+      if (!ic || h.kind !== 'hex' || !h.taggable || h.blockPos == null) continue;
+      const node = tr.doc.nodeAt(h.blockPos);
+      if (!node?.isTextblock) continue;
+      const cur = Array.isArray(node.attrs.tags) ? node.attrs.tags : [];
+      if (!cur.includes(idFor[ic])) tr.setNodeMarkup(h.blockPos, undefined, { ...node.attrs, tags: [...cur, idFor[ic]] });
+    }
+    if (tr.docChanged) editor.view.dispatch(tr);
+    setMeta(m => ({ ...m, hexIcons: undefined }));
+    markDirty();
+  }, [editor, meta.hexIcons, mapTagSets, tagsOnMap, locs.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Highlight a tag (or a whole set) on the map beside the page
+  const [mapHighlight, setMapHighlight] = useState('');
+  const highlightHexes = useMemo(() => hexesWithTag(locs.filter(l => l.kind === 'hex'), tagSets, mapHighlight), [locs, tagSets, mapHighlight]);
+  const panelPinsShown = useMemo(() => {
+    if (!highlightHexes.size || !mapItem) return panelPins;
+    const layerIds = (mapItem.data?.layers || [{ id: 'legacy' }]).map(l => l.id);
+    const lit = [...highlightHexes].filter(k => k.startsWith(mapItem.id + ':')).map(k => k.slice(mapItem.id.length + 1));
+    const litSet = new Set(lit);
+    return [
+      ...panelPins.filter(p => !litSet.has(`${p.q},${p.r}`)),
+      ...lit.flatMap(k => { const [q, r] = k.split(',').map(Number); return layerIds.map(layerId => ({ id: `hl:${layerId}:${k}`, layerId, q, r, color: '#e060d0' })); }),
+    ];
+  }, [panelPins, highlightHexes, mapItem]);
+  // Redraw the map beside the page only when the map itself changes (not when tags are saved onto it)
+  const mapViewKey = useMemo(() => {
+    if (!mapItem) return '';
+    const { tagSets: _t, ...rest } = mapItem.data || {};
+    const str = JSON.stringify(rest);
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+    return `${mapItem.id}:${h}`;
+  }, [mapItem]);
+
+  // The location the cursor is on (for the toolbar's Tags button)
+  const cursorBlockPos = editor && editor.state.selection.$from.depth > 0 ? editor.state.selection.$from.before() : null;
+  const cursorLoc = cursorBlockPos == null ? null : locs.find(l => l.blockPos === cursorBlockPos && l.taggable) || null;
+
   const anyHexes = hexLocations.length > 0 || unplaced.length > 0;
   useEffect(() => { if (placeFilter === 'hexes' && !anyHexes) setPlaceFilter(null); }, [placeFilter, anyHexes]);
+  // Bring a spot in the document into view: a bit above the middle of the
+  // space under the sticky toolbar. Smooth-scrolls, then checks it got there
+  // and jumps if anything stopped the scroll on the way.
+  const scrollDocTo = (pos, el) => {
+    const topNow = () => {
+      if (el?.isConnected) return el.getBoundingClientRect().top;
+      try { return editor.view.coordsAtPos(pos).top; } catch { return null; }
+    };
+    const t = topNow();
+    if (t == null) return;
+    const below = () => stickyRef.current?.getBoundingClientRect().bottom || 0;
+    const want = () => below() + (window.innerHeight - below()) * 0.35;
+    window.scrollTo({ top: Math.max(0, window.scrollY + t - want()), behavior: 'smooth' });
+    setTimeout(() => {
+      const t2 = topNow();
+      if (t2 == null || (t2 >= below() && t2 <= window.innerHeight - 40)) return;
+      window.scrollTo({ top: Math.max(0, window.scrollY + t2 - want()) });
+      const t3 = topNow();
+      if (el?.isConnected && t3 != null && (t3 < below() || t3 > window.innerHeight - 40)) el.scrollIntoView({ block: 'center' });
+    }, 900);
+  };
   const goToHex = h => {
     if (!h.positions) h = { ...h, positions: [h.pos] };
     const i = (hexCycle.current[h.key] || 0) % h.positions.length;
     hexCycle.current[h.key] = i + 1;
     const pos = h.positions[i];
     if (!editor) return;
-    let dom = null;
-    try { dom = editor.view.nodeDOM(pos); } catch { /* stale */ }
-    dom?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    if (dom?.classList) { dom.classList.add('flash'); setTimeout(() => dom.classList.remove('flash'), 2000); }
-    if (mode === 'edit') { try { editor.chain().setTextSelection(pos + 1).run(); } catch { /* end of doc */ } }
+    // The hex link on the page (by position, else by its id), or nothing for "#XXYY" text
+    let el = null;
+    if (h.map != null) {
+      try { const d = editor.view.nodeDOM(pos); if (d?.classList?.contains('doc-hex')) el = d; } catch { /* stale position */ }
+      if (!el) {
+        const all = [...document.querySelectorAll(`.doc-page .doc-hex[data-id="${CSS.escape(`${h.map}:${h.q},${h.r}`)}"]`)];
+        el = all.find(e => { try { return editor.view.posAtDOM(e, 0) === pos; } catch { return false; } }) || all[0] || null;
+      }
+    }
+    scrollDocTo(pos, el);
+    if (el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2600); }
+    if (mode === 'edit') {
+      try { editor.chain().setTextSelection(h.map != null ? pos + 1 : { from: pos, to: pos + 5 }).run(); } catch { /* end of doc */ }
+    }
   };
 
   if (!editor) return null;
@@ -786,7 +979,7 @@ export default function DocumentPage() {
       {/* Title, Edit/Read, key bar and toolbar stay pinned while you scroll */}
       <div className="doc-sticky" ref={stickyRef}>
       <div className="doc-header">
-        <input className="doc-title" value={name} readOnly={access === 'view'} onChange={e => { setName(e.target.value); setStatus('dirty'); }} placeholder="Untitled Document" />
+        <input className="doc-title" value={name} readOnly={access === 'view'} onChange={e => { setName(e.target.value); markDirty(); }} placeholder="Untitled Document" />
         <span className={`doc-status ${status}`}>
           {status === 'saving' ? 'Saving…' : status === 'dirty' ? 'Unsaved changes' : status === 'error' ? 'Couldn’t save' : status === 'conflict' ? 'Not saved — see above'
             : status === 'no-permission' ? 'Couldn’t save: you can only view this' : status === 'needs-migration'
@@ -882,6 +1075,19 @@ export default function DocumentPage() {
               <option value="">Heading type…</option>
               {Object.entries(PLACE_KINDS).map(([k, v]) => <option key={k} value={k}>{v.icon} {v.label}</option>)}
             </select>
+          )}
+          {cursorLoc && (
+            <span className="doc-tagtool">
+              <button className={`doc-tb${tagMenuFor === 'toolbar' ? ' active' : ''}`} title="Tags for this location (dragons, giants, questlines…)"
+                onMouseDown={e => e.preventDefault()} onClick={() => setTagMenuFor(k => (k === 'toolbar' ? null : 'toolbar'))}>
+                🏷 {cursorLoc.tags.length ? cursorLoc.tags.map(t => tagIdx.get(t)?.icon).join('') : 'Tags'}
+              </button>
+              {tagMenuFor === 'toolbar' && (
+                <TagMenu tagSets={tagSets} selected={cursorLoc.tags} title={cursorLoc.name || 'This location'}
+                  onToggle={tid => toggleLocTag(cursorLoc, tid)} onAddTag={(t, where) => addTag(t, where, cursorLoc)}
+                  onManage={() => { setTagMenuFor(null); setTagManager(true); }} onClose={() => setTagMenuFor(null)} />
+              )}
+            </span>
           )}
           <span className="doc-sep" />
           <Btn title="Bold (Ctrl+B)" active={ed.isActive('bold')} on={() => ed.chain().focus().toggleBold().run()}><b>B</b></Btn>
@@ -1031,60 +1237,91 @@ export default function DocumentPage() {
             );
           })}
 
-          {placeFilter === 'hexes' && (
-            <div className="doc-outline-hexes">
-              <>
-                  {(usedIcons.length > 0 || unplaced.length > 0) && (
-                    <div className="doc-outline-filter hexes">
-                      <button className={!hexIconFilter ? 'on' : ''} onClick={() => setHexIconFilter(null)}>All</button>
-                      {usedIcons.map(ic => (
-                        <button key={ic} className={hexIconFilter === ic ? 'on' : ''} onClick={() => setHexIconFilter(f => (f === ic ? null : ic))}>
-                          {ic} {hexLocations.filter(h => hexIcons[h.key] === ic).length}
-                        </button>
-                      ))}
-                      {unplaced.length > 0 && (
-                        <button className={`unplaced${hexIconFilter === 'unplaced' ? ' on' : ''}`} onClick={() => setHexIconFilter(f => (f === 'unplaced' ? null : 'unplaced'))}
-                          title="Locations written as #XXYY, not placed on the map yet">XXYY {unplaced.length}</button>
-                      )}
+          {placeFilter === 'hexes' && (() => {
+            const canTag = access !== 'view';
+            const setOf = tagFilter.startsWith('set:') ? tagSets.find(x => x.id === tagFilter.slice(4)) : null;
+            const row = (l, ctx) => {
+              const menuKey = `${ctx}|${l.key}`;
+              const icons = l.tags.map(t => tagIdx.get(t)?.icon).filter(Boolean);
+              return (
+                <div key={menuKey} className={`doc-outline-hexrow${l.kind === 'todo' ? ' unplaced' : ''}`}>
+                  <button className={`doc-hexicon doc-tagbtn${icons.length ? ' set' : ''}`}
+                    title={!l.taggable ? `Only mentioned in another location’s line. Give it a line of its own (“#${l.codeNow || 'XXYY'} Name.”) to tag it.`
+                      : canTag ? (l.tags.length ? `Tags: ${l.tags.map(t => tagIdx.get(t)?.name).join(', ')} — click to change` : 'Add tags') : l.tags.map(t => tagIdx.get(t)?.name).join(', ')}
+                    onClick={() => (canTag && l.taggable ? setTagMenuFor(k => (k === menuKey ? null : menuKey)) : goToHex(l))}>
+                    {icons.length ? <>{icons.slice(0, 3).join('')}{icons.length > 3 && <small>+{icons.length - 3}</small>}</> : (l.kind === 'todo' ? '?' : '⬡')}
+                  </button>
+                  <button className="doc-outline-item doc-outline-hexitem" onClick={() => goToHex(l)}
+                    onMouseEnter={() => l.kind === 'hex' && showHexOnPanel(`${l.map}:${l.q},${l.r}`)}
+                    title={l.kind === 'todo'
+                      ? `Not on the map yet${l.heading ? ` (under “${l.heading}”)` : ''}. Click to go there, then click a hex on the map beside the page to place it.`
+                      : `Hex ${l.codeNow}${l.name ? ` — ${l.name}` : ''}${l.heading ? ` (under “${l.heading}”)` : ''}${l.positions.length > 1 ? ` · mentioned ${l.positions.length} times (click again for the next)` : ''}`}>
+                    <b>{l.kind === 'todo' ? 'XXYY' : l.codeNow}</b>
+                    {(l.name || l.heading) && <span className={`doc-outline-hexwhere${l.name ? ' named' : ''}`}> {l.name || l.heading}</span>}
+                    {l.positions?.length > 1 && <span className="doc-outline-hexn">×{l.positions.length}</span>}
+                  </button>
+                  {tagMenuFor === menuKey && (
+                    <TagMenu tagSets={tagSets} selected={l.tags} title={l.name || (l.kind === 'todo' ? 'Unplaced location' : `Hex ${l.codeNow}`)}
+                      onToggle={tid => toggleLocTag(l, tid)} onAddTag={(t, where) => addTag(t, where, l)}
+                      onManage={() => { setTagMenuFor(null); setTagManager(true); }} onClose={() => setTagMenuFor(null)} />
+                  )}
+                </div>
+              );
+            };
+            const count = pick => locs.filter(pick).length;
+            let body;
+            if (setOf) {
+              // One group per tag in the set; a complete set shows what's missing
+              const found = setOf.tags.filter(t => tagUsage.get(t.id));
+              body = (
+                <>
+                  {setOf.checklist && (
+                    <div className={`doc-tagcheck${found.length === setOf.tags.length ? ' done' : ''}`}>
+                      {setOf.icon && <span className="tag-icon">{setOf.icon}</span>} <b>{found.length}/{setOf.tags.length}</b> {setOf.name.toLowerCase()} in this document
+                      {found.length < setOf.tags.length && <div className="doc-tagcheck-missing">Missing: {setOf.tags.filter(t => !tagUsage.get(t.id)).map(t => `${t.icon} ${t.name}`).join(', ')}</div>}
                     </div>
                   )}
-                  {hexRows.map((h, i) => (
-                    <div key={h.key} className={`doc-outline-hexrow${i > 0 && hexRows[i - 1].icon !== h.icon ? ' newgroup' : ''}`}>
-                      <button className={`doc-hexicon${h.icon ? ' set' : ''}`} title={`Go to hex ${h.codeNow}`} onClick={() => goToHex(h)}>{h.icon || '⬡'}</button>
-                      <button className="doc-outline-item doc-outline-hexitem" onClick={() => goToHex(h)}
-                        onMouseEnter={() => showHexOnPanel(`${h.map}:${h.q},${h.r}`)}
-                        title={`Hex ${h.codeNow}${h.name ? ` — ${h.name}` : ''}${h.heading ? ` (under “${h.heading}”)` : ''}${h.positions.length > 1 ? ` · mentioned ${h.positions.length} times (click again for the next)` : ''}`}>
-                        <b>{h.codeNow}</b>{(h.name || h.heading) && <span className={`doc-outline-hexwhere${h.name ? ' named' : ''}`}> {h.name || h.heading}</span>}
-                        {h.positions.length > 1 && <span className="doc-outline-hexn">×{h.positions.length}</span>}
-                      </button>
-                      {access !== 'view' && (
-                        <button className={`doc-hexicon-edit${iconPicker === h.key ? ' on' : ''}`} title={h.icon ? 'Change this hex’s emoji' : 'Give this hex an emoji to group it'}
-                          onClick={() => setIconPicker(p => (p === h.key ? null : h.key))}>☺</button>
-                      )}
-                      {iconPicker === h.key && (
-                        <div className="doc-iconpicker" onMouseLeave={() => setIconPicker(null)}>
-                          {HEX_ICONS.map(ic => (
-                            <button key={ic} className={h.icon === ic ? 'on' : ''} onClick={() => setHexIcon(h.key, ic)}>{ic}</button>
-                          ))}
-                          <input placeholder="Other…" maxLength={8} title="Type or paste any emoji, then press Enter"
-                            onKeyDown={e => { if (e.key === 'Enter' && e.currentTarget.value.trim()) setHexIcon(h.key, firstGrapheme(e.currentTarget.value.trim())); if (e.key === 'Escape') setIconPicker(null); }} />
-                          {h.icon && <button className="doc-iconpicker-clear" onClick={() => setHexIcon(h.key, null)}>None</button>}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                  {(!hexIconFilter || hexIconFilter === 'unplaced') && unplaced.map((u, i) => (
-                    <div key={u.key} className={`doc-outline-hexrow unplaced${i === 0 && hexRows.length ? ' newgroup' : ''}`}>
-                      <button className="doc-hexicon" title="Go to it" onClick={() => goToHex(u)}>?</button>
-                      <button className="doc-outline-item doc-outline-hexitem" onClick={() => goToHex(u)}
-                        title={`Not on the map yet${u.heading ? ` (under “${u.heading}”)` : ''}. Click to go there, then click a hex on the map beside the page to place it.`}>
-                        <b>XXYY</b><span className={`doc-outline-hexwhere${u.name ? ' named' : ''}`}> {u.name || u.heading || 'Unnamed'}</span>
-                      </button>
-                    </div>
-                  ))}
-              </>
-            </div>
-          )}
+                  {setOf.tags.map(t => {
+                    const here = locs.filter(l => l.tags.includes(t.id));
+                    if (!here.length && !setOf.checklist) return null;
+                    return (
+                      <div key={t.id} className="doc-taggroup">
+                        <div className="doc-taggroup-head"><span className="tag-icon">{t.icon}</span> {t.name} {here.length > 0 && <span className="doc-outline-hexn">{here.length}</span>}</div>
+                        {here.length ? here.map(l => row(l, t.id)) : <div className="doc-taggroup-missing">Not in this document yet</div>}
+                      </div>
+                    );
+                  })}
+                  {!setOf.tags.length && <div className="adv-muted" style={{ paddingLeft: 12 }}>This set has no tags yet.</div>}
+                </>
+              );
+            } else {
+              const shownLocs = locs.filter(l => !tagFilter ? true : tagFilter === 'unplaced' ? l.kind === 'todo'
+                : tagFilter === 'untagged' ? !l.tags.length : l.tags.includes(tagFilter.slice(4)));
+              body = shownLocs.length ? shownLocs.map((l, i) => (
+                <div key={l.key} className={i > 0 && shownLocs[i - 1].kind !== l.kind ? 'doc-loc-newgroup' : ''}>{row(l, 'all')}</div>
+              )) : <div className="adv-muted" style={{ paddingLeft: 12 }}>No locations here.</div>;
+            }
+            return (
+              <div className="doc-outline-hexes">
+                <div className="doc-tagfilter">
+                  <select value={tagFilter} onChange={e => { setTagFilter(e.target.value); setTagMenuFor(null); }} title="Show locations with a tag, or a whole set">
+                    <option value="">All locations ({locs.length})</option>
+                    {unplaced.length > 0 && <option value="unplaced">Not on the map yet — XXYY ({unplaced.length})</option>}
+                    {tagSets.length > 0 && <option value="untagged">No tags ({count(l => !l.tags.length)})</option>}
+                    {tagSets.map(set => (
+                      <optgroup key={set.id} label={setLabel(set)}>
+                        <option value={`set:${set.id}`}>All {set.name.toLowerCase()}{set.checklist ? ` (${set.tags.filter(t => tagUsage.get(t.id)).length}/${set.tags.length})` : ''}</option>
+                        {set.tags.map(t => <option key={t.id} value={`tag:${t.id}`}>{t.icon} {t.name} ({tagUsage.get(t.id) || 0})</option>)}
+                      </optgroup>
+                    ))}
+                  </select>
+                  {canTag && <button className="doc-tagmanage" onClick={() => setTagManager(true)} title="Add, rename or remove tags and sets">🏷</button>}
+                </div>
+                {tagNote && <div className="share-error" style={{ fontSize: '0.74rem' }}>{tagNote}</div>}
+                {body}
+              </div>
+            );
+          })()}
         </div>
         <div className="doc-outline-resize" onPointerDown={startOutlineResize} onDoubleClick={() => setOutlineW(null)}
           title="Drag to resize the outline · double-click to reset" />
@@ -1142,6 +1379,21 @@ export default function DocumentPage() {
                     )}
                   </div>
                 )}
+                {mapItem && tagSets.length > 0 && !mapEditing && (
+                  <div className="doc-mappanel-highlight">
+                    <span className="doc-mappanel-here-label">Highlight</span>
+                    <select value={mapHighlight} onChange={e => setMapHighlight(e.target.value)} title="Light up the hexes of the locations with a tag">
+                      <option value="">No tag</option>
+                      {tagSets.map(set => (
+                        <optgroup key={set.id} label={setLabel(set)}>
+                          <option value={`set:${set.id}`}>All {set.name.toLowerCase()}</option>
+                          {set.tags.map(t => <option key={t.id} value={`tag:${t.id}`}>{t.icon} {t.name}</option>)}
+                        </optgroup>
+                      ))}
+                    </select>
+                    {mapHighlight && <span className="adv-muted">{highlightHexes.size} hex{highlightHexes.size === 1 ? '' : 'es'}</span>}
+                  </div>
+                )}
                 {mapItem && mapEditing && editPick && mode === 'edit' && !(curOnPanel && editPick.q === curHex.q && editPick.r === curHex.r) && (
                   <div className="doc-mappanel-here pick">
                     <span>Picked <b>⬡{hexCode(mapOrigin(mapItem.data), editPick.q, editPick.r)}</b></span>
@@ -1152,10 +1404,10 @@ export default function DocumentPage() {
                 {mapItem && mapEditing ? (
                   <iframe ref={mapFrameRef} key={mapItem.id} className="doc-mappanel-frame" title="Map editor" src={mapEditing} />
                 ) : mapItem ? (
-                  <HexmapView key={`${mapItem.id}:${mapItem.updatedAt}`} data={mapItem.data} numbers
+                  <HexmapView key={mapViewKey} data={mapItem.data} numbers
                     focus={curOnPanel ? { layerId: curLayer?.layerId || panelLayerRef.current, q: curHex.q, r: curHex.r } : null}
                     layerId={panelLayerRef.current || undefined}
-                    pins={panelPins} marker={panelMarker} onHexClick={onPanelHex}
+                    pins={panelPinsShown} marker={panelMarker} onHexClick={onPanelHex}
                     onLayerChange={id => { panelLayerRef.current = id; }}
                     overlayBelow={<div className="doc-mappanel-note">{panelNote || (mode === 'edit' ? 'Click a hex to link it where your cursor is.' : 'Click a hex to find it in the text.')}</div>} />
                 ) : (
@@ -1187,6 +1439,11 @@ export default function DocumentPage() {
           </div>
           <iframe key={drawer.id} title="Editor" src={`${openPath(drawer.kind, drawer.id)}&embed=1`} />
         </div>
+      )}
+
+      {tagManager && (
+        <TagManager tagSets={tagSets} usage={tagUsage} onChange={changeTagSets} onClose={() => setTagManager(false)}
+          storedOn={tagsOnMap ? `These are kept with the hex map “${hexMaps.find(m => m.id === meta.hexmapId)?.name || 'this document’s map'}”, so every document about that world shares them.` : 'This document has no hex map, so its tags are kept with the document.'} />
       )}
 
       {shareOpen && <ShareDialog itemId={id} itemName={name} onClose={() => setShareOpen(false)} />}

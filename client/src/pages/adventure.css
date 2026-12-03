@@ -284,3 +284,5 @@ body.doc-resizing { cursor: col-resize; user-select: none; }
 .adv-docmentions { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
 .adv-moredocs summary { cursor: pointer; margin: 4px 0; }
 @media (max-width: 1100px) { .dm-screen { width: 100% !important; max-width: none; height: 70vh; border-left: none; border-top: 1px solid #2a2418; } .dm-screen-resize { display: none; } }
+.dm-screen-highlight { display: flex; align-items: center; gap: 6px; padding: 0 10px 6px; font-size: 0.78rem; }
+.dm-screen-highlight select { flex: 1; min-width: 0; max-width: 260px; background: #0e0c0a; color: #e6dfcf; border: 1px solid #4a3c20; border-radius: 3px; padding: 2px 6px; font-family: Georgia, serif; font-size: 0.78rem; }

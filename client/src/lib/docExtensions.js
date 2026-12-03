@@ -250,6 +250,7 @@ export const EMBEDDABLE = ['creature', 'item', 'spell', 'encounter_table', 'batt
 // lists sit in between. Lists with no series keep their own `start`.
 import { Extension as TiptapExtension } from '@tiptap/react';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { InputRule } from '@tiptap/react';
 import { getItemCached, onItemChanged } from './itemCache';
 import { mapOrigin, hexCode, parseHexCode, hexDetails } from './hexcoords';
@@ -450,5 +451,60 @@ export const HeadingPlace = TiptapExtension.create({
         },
       },
     }];
+  },
+});
+
+// ── Location tags ── a line ("#0104 Name. …") can carry tags (see lib/locations.js).
+// Stored as `tags` (tag ids) on the paragraph or heading; not copied when a
+// line is split. While editing, the tags' emoji show at the end of the line.
+const locTagsKey = new PluginKey('locationTags');
+export const refreshLocationTags = view => view?.dispatch(view.state.tr.setMeta(locTagsKey, 'refresh'));
+export const makeLocationTags = ({ getTag } = {}) => TiptapExtension.create({
+  name: 'locationTags',
+  addGlobalAttributes() {
+    return [{
+      types: ['paragraph', 'heading'],
+      attributes: {
+        tags: {
+          default: null,
+          keepOnSplit: false,
+          parseHTML: el => (el.getAttribute('data-tags') ? el.getAttribute('data-tags').split(',').filter(Boolean) : null),
+          renderHTML: attrs => (Array.isArray(attrs.tags) && attrs.tags.length ? { 'data-tags': attrs.tags.join(',') } : {}),
+        },
+      },
+    }];
+  },
+  addProseMirrorPlugins() {
+    if (!getTag) return [];
+    const build = doc => {
+      const decos = [];
+      doc.descendants((node, pos) => {
+        if (!node.isTextblock) return true;
+        const ids = node.attrs.tags;
+        if (Array.isArray(ids) && ids.length) {
+          const tags = ids.map(id => getTag(id)).filter(Boolean);
+          if (tags.length) {
+            decos.push(Decoration.widget(pos + node.nodeSize - 1, () => {
+              const span = document.createElement('span');
+              span.className = 'doc-loctags';
+              span.contentEditable = 'false';
+              span.title = tags.map(t => `${t.icon} ${t.name}`).join(' · ');
+              span.textContent = tags.map(t => t.icon).join('');
+              return span;
+            }, { side: 1, ignoreSelection: true, key: 'lt:' + ids.join(',') + ':' + tags.map(t => t.icon).join('') }));
+          }
+        }
+        return false;
+      });
+      return DecorationSet.create(doc, decos);
+    };
+    return [new Plugin({
+      key: locTagsKey,
+      state: {
+        init: (_, state) => build(state.doc),
+        apply: (tr, old, _o, state) => (tr.docChanged || tr.getMeta(locTagsKey) ? build(state.doc) : old),
+      },
+      props: { decorations: state => locTagsKey.getState(state) },
+    })];
   },
 });

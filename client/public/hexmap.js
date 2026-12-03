@@ -1929,9 +1929,16 @@
     currentContentId = id;
     if (!coordOrigin) coordOrigin = floatingOrigin();   // freeze the numbering
     try {
+      // Keep what other pages store on the map (e.g. documents' location tags),
+      // read fresh so a change made since this map was opened isn't lost
+      let keep = {};
+      try {
+        const cur = currentContentId && await window.hxStorage.getById?.(id);
+        if (cur?.data) { const { layers: _l, activeLayer: _a, routeColors: _r, coordOrigin: _c, showHexNumbers: _s, hexes: _h, hexLinks: _k, ...rest } = cur.data; keep = rest; }
+      } catch (_) { /* new map, or offline: nothing to keep */ }
       await window.hxStorage.upsert({
         id, type: 'hexmap', name: getMapName(),
-        data: { layers: layersToSaveData(), activeLayer: currentLayerIdx, routeColors: routeTypeColors, coordOrigin, showHexNumbers },
+        data: { ...keep, layers: layersToSaveData(), activeLayer: currentLayerIdx, routeColors: routeTypeColors, coordOrigin, showHexNumbers },
       });
       unsaved = false;
       showToast('Saved to library!');
