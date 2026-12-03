@@ -486,7 +486,7 @@ export default function DocumentPage() {
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
     document.body.classList.add('doc-resizing');
   };
-  const [folded, setFolded] = useState(() => new Set());   // chapter titles folded up
+  const [opened, setOpened] = useState(() => new Set());   // chapter titles opened in the outline (all start collapsed)
   // Settlement and dungeon headings show at any level; the filter lists just one kind
   const [placeFilter, setPlaceFilter] = useState(null);
   const placeCounts = Object.fromEntries(Object.keys(PLACE_KINDS).map(k => [k, outline.filter(h => h.place === k).length]));
@@ -549,8 +549,8 @@ export default function DocumentPage() {
     const b = box.getBoundingClientRect(), r = el.getBoundingClientRect();
     if (r.top < b.top + 30) box.scrollTop -= (b.top + 30 - r.top);
     else if (r.bottom > b.bottom - 10) box.scrollTop += (r.bottom - b.bottom + 10);
-  }, [activePos, folded, placeFilter]);
-  const toggleFold = (title) => setFolded(f => { const n = new Set(f); n.has(title) ? n.delete(title) : n.add(title); return n; });
+  }, [activePos, opened, placeFilter]);
+  const toggleFold = (title) => setOpened(f => { const n = new Set(f); n.has(title) ? n.delete(title) : n.add(title); return n; });
   // Group: [{ head (H1 or a loose H2), children: [H2…] }]
   const outlineGroups = [];
   for (const h of shown) {
@@ -558,7 +558,7 @@ export default function DocumentPage() {
     else outlineGroups[outlineGroups.length - 1].children.push(h);
   }
   const anyChapters = outlineGroups.some(g => g.head.level === 1);
-  const allFolded = anyChapters && outlineGroups.some(g => g.children.length) && outlineGroups.filter(g => g.children.length).every(g => folded.has(g.head.text));
+  const allFolded = anyChapters && outlineGroups.some(g => g.children.length) && outlineGroups.filter(g => g.children.length).every(g => !opened.has(g.head.text));
 
   // Hexes this document links to on the panel's map → pins on every layer
   const docDoc = editor?.state.doc;
@@ -1437,7 +1437,7 @@ export default function DocumentPage() {
             )}
             {!placeFilter && anyChapters && outlineGroups.some(g => g.children.length) && (
               <button className="doc-outline-foldall" title={allFolded ? 'Show every section' : 'Show chapters only'}
-                onClick={() => setFolded(allFolded ? new Set() : new Set(outlineGroups.filter(g => g.children.length).map(g => g.head.text)))}>
+                onClick={() => setOpened(allFolded ? new Set(outlineGroups.filter(g => g.children.length).map(g => g.head.text)) : new Set())}>
                 {allFolded ? 'Expand all' : 'Collapse all'}
               </button>
             )}
@@ -1464,7 +1464,7 @@ export default function DocumentPage() {
             </button>
           ))}
           {!placeFilter && outlineGroups.map((g, gi) => {
-            const isFolded = folded.has(g.head.text);
+            const isFolded = !opened.has(g.head.text);
             const hiddenActive = isFolded && g.children.some(c => c.pos === activePos);
             return (
               <div key={gi} className={`doc-outline-group${g.head.level === 1 ? ' chapter' : ''}`}>

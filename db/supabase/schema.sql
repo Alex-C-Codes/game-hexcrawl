@@ -296,3 +296,43 @@ create policy "owner changes shares" on public.item_shares
   for update using (public.owns_item(item_id)) with check (public.owns_item(item_id));
 create policy "owner removes shares" on public.item_shares
   for delete using (public.owns_item(item_id));
+
+-- =============================================================
+--  Migration: public links ("anyone with the link can view").
+--  Run after the sharing migration.
+--
+--  * library_items.is_public: the owner can let anyone with the link read
+--    an item without logging in. Only the owner can switch it on or off.
+--  * get_public_item(id): the item and the owner's items it links to
+--    (maps, dungeons, creatures …), for the public reading page. Public
+--    items are only reachable by id: they can't be listed or searched.
+-- =============================================================
+alter table public.library_items add column if not exists is_public boolean not null default false;
+
+create or replace function public.library_items_keep_owner() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' then
+    new.user_id := old.user_id;
+    if old.user_id is distinct from auth.uid() then new.is_public := old.is_public; end if;
+  end if;
+  new.updated_by_email := public.my_email();
+  return new;
+end;
+$$;
+
+create or replace function public.get_public_item(item uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'item', to_jsonb(d) - 'user_id' - 'updated_by_email',
+    'linked', coalesce((
+      select jsonb_agg(to_jsonb(i) - 'user_id' - 'updated_by_email')
+      from library_items i
+      where i.id::text = any(d.linked_ids) and i.user_id = d.user_id and i.id <> d.id
+    ), '[]'::jsonb))
+  from library_items d
+  where d.id = item and d.is_public;
+$$;
+
+revoke all on function public.get_public_item(uuid) from public;
+grant execute on function public.get_public_item(uuid) to anon, authenticated;

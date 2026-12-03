@@ -13,6 +13,7 @@ import FactionPage            from './pages/FactionPage';
 import EntryEditorPage        from './pages/EntryEditorPage';
 import AdventurePage          from './pages/AdventurePage';
 import AdventureViewPage      from './pages/AdventureViewPage';
+import PublicDocPage          from './pages/PublicDocPage';
 import PlayAdventuresPage     from './pages/PlayAdventuresPage';
 import SessionPage            from './pages/SessionPage';
 import EncounterTablePage     from './pages/EncounterTablePage';
@@ -49,6 +50,7 @@ export default function App() {
             <Route path="/login"                     element={<LoginPage />} />
             <Route path="/reset-password"            element={<ResetPasswordPage />} />
             <Route path="/a/:id"                     element={<AdventureViewPage />} />
+            <Route path="/d/:id"                     element={<PublicDocPage />} />
 
             <Route element={<ProtectedRoute />}>
               <Route path="/article"                   element={<ArticleRedirect />} />

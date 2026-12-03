@@ -24,6 +24,11 @@ if (typeof window !== 'undefined') {
   });
 }
 
+// Fill the cache with items fetched another way (the public reading page)
+export function primeItems(list) {
+  for (const it of list || []) if (it?.id) items.set(it.id, Promise.resolve(it));
+}
+
 export function getItemCached(id) {
   if (!items.has(id)) items.set(id, getById(id).catch(() => null));
   return items.get(id);

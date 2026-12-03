@@ -15,6 +15,7 @@ function mapRow(row) {
     updatedAt: row.updated_at,
     ownerId: row.user_id,
     updatedBy: row.updated_by_email || null,
+    isPublic: !!row.is_public,
   };
 }
 
@@ -55,6 +56,19 @@ export async function myAccess(item) {
   return share?.role === 'edit' ? 'edit' : 'view';
 }
 export async function myEmail() { return (await me())?.email || ''; }
+
+// ── Public links: anyone with the link can read it, no login ──
+export async function setPublic(itemId, on) {
+  const { error } = await supabase.from('library_items').update({ is_public: !!on }).eq('id', itemId);
+  if (error) throw error;
+}
+// { item, linked: [items it links to] } or null when it isn't public
+export async function getPublicItem(itemId) {
+  const { data, error } = await supabase.rpc('get_public_item', { item: itemId });
+  if (error) throw error;
+  if (!data?.item) return null;
+  return { item: mapRow(data.item), linked: (data.linked || []).map(mapRow) };
+}
 
 // People an item is shared with (owner only): [{ email, role }]
 export async function getShares(itemId) {

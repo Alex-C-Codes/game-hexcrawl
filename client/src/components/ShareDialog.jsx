@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getShares, setShare, removeShare, myEmail } from '../lib/storage';
+import { getShares, setShare, removeShare, myEmail, getById, setPublic } from '../lib/storage';
 
 const ROLE_LABELS = { view: 'Can view', edit: 'Can edit' };
 
@@ -11,6 +11,9 @@ export default function ShareDialog({ itemId, itemName, kindLabel = 'document', 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [isPublic, setIsPublic] = useState(null);    // null while loading
+  const [pubCopied, setPubCopied] = useState(false);
+  const publicUrl = `${window.location.origin}/d/${itemId}`;
 
   const load = () => getShares(itemId).then(setShares).catch(e => {
     setShares([]);
@@ -19,6 +22,21 @@ export default function ShareDialog({ itemId, itemName, kindLabel = 'document', 
       : e.message);
   });
   useEffect(() => { load(); }, [itemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { getById(itemId).then(it => setIsPublic(!!it?.isPublic)).catch(() => setIsPublic(false)); }, [itemId]);
+
+  const togglePublic = async on => {
+    setIsPublic(on); setError('');
+    try { await setPublic(itemId, on); }
+    catch (err) {
+      setIsPublic(!on);
+      setError(/is_public|column|schema cache/i.test(err.message || '')
+        ? 'Public links aren’t set up in the database yet. Run the “public links” migration in db/supabase/schema.sql first.'
+        : err.message);
+    }
+  };
+  const copyPublic = () => {
+    navigator.clipboard?.writeText(publicUrl).then(() => { setPubCopied(true); setTimeout(() => setPubCopied(false), 1800); });
+  };
 
   const add = async e => {
     e.preventDefault();
@@ -66,9 +84,23 @@ export default function ShareDialog({ itemId, itemName, kindLabel = 'document', 
             </div>
           ))}
         </div>
+        <div className="share-public">
+          <label className="share-public-toggle">
+            <input type="checkbox" checked={!!isPublic} disabled={isPublic === null} onChange={e => togglePublic(e.target.checked)} />
+            <span><b>Anyone with the link can read it</b> — no login needed</span>
+          </label>
+          {isPublic && (
+            <div className="share-public-link">
+              <input readOnly value={publicUrl} onFocus={e => e.target.select()} />
+              <button className="adv-btn small" onClick={copyPublic}>{pubCopied ? 'Copied' : 'Copy'}</button>
+              <a className="adv-btn small" href={publicUrl} target="_blank" rel="noopener noreferrer">Open</a>
+            </div>
+          )}
+          {isPublic && <div className="adv-muted share-public-note">Readers see the document and the maps and items it links to (read only), always as last saved. Turn this off to stop the link working.</div>}
+        </div>
         <div className="share-foot">
           <button className="adv-btn small" onClick={copyLink}>{copied ? 'Link copied' : 'Copy link'}</button>
-          <span className="adv-muted">The link only opens for people listed here.</span>
+          <span className="adv-muted">This link opens for the people listed here{isPublic ? ' (use the public link for everyone else)' : ''}.</span>
           <span style={{ flex: 1 }} />
           <button className="adv-btn small primary" onClick={onClose}>Done</button>
         </div>
