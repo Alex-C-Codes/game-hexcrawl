@@ -657,8 +657,10 @@ export default function DocumentPage() {
       return str;
     };
     let block = null;   // the line being read: { pos, tags }
+    let region = null;  // the Heading 1 above: { pos, name }
     docDoc.descendants((n, pos, parent, index) => {
       if (parent === docDoc && n.type.name === 'heading') heading = n.textContent.trim().replace(/\.$/, '') || null;
+      if (parent === docDoc && n.type.name === 'heading' && n.attrs.level === 1) region = { pos, name: heading || 'Untitled region' };
       if (n.isTextblock) block = { pos, tags: Array.isArray(n.attrs.tags) ? n.attrs.tags : [] };
       if (n.type.name === 'hexRef') {
         const k = `${n.attrs.map}:${n.attrs.q},${n.attrs.r}`;
@@ -668,14 +670,14 @@ export default function DocumentPage() {
         const lead = !before.trim();
         // Only a link that starts its line ("#0104 Name.") or follows a label ("Location: #0104 Name.") names a place
         const named = lead || /[:—–]\s*$/.test(before);
-        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead, blockPos: block?.pos, tags: block?.tags || [] });
+        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead, blockPos: block?.pos, tags: block?.tags || [], region });
         return false;
       }
       if (n.isText) {
         const re = /#XXYY\b/gi; let m;
         while ((m = re.exec(n.text))) {
           const rest = n.text.slice(m.index + 5) + textAfter(parent, index);
-          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest), blockPos: block?.pos, tags: block?.tags || [] });
+          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest), blockPos: block?.pos, tags: block?.tags || [], region });
         }
       }
       return true;
@@ -684,7 +686,7 @@ export default function DocumentPage() {
       // The mention that names the place: one starting its line, else any with a name
       const def = h.mentions.find(x => x.lead && x.name) || h.mentions.find(x => x.name) || h.mentions[0];
       const rest = h.mentions.filter(x => x !== def);
-      return { ...h, name: def.name, heading: def.heading, blockPos: def.blockPos, tags: def.tags, positions: [def.pos, ...rest.map(x => x.pos)] };
+      return { ...h, name: def.name, heading: def.heading, region: def.region, defPos: def.pos, blockPos: def.blockPos, tags: def.tags, positions: [def.pos, ...rest.map(x => x.pos)] };
     });
     return { hexLocations, unplaced: todo };
   }, [docDoc]);
@@ -692,7 +694,9 @@ export default function DocumentPage() {
 
   // ── Location tags ── the list of sets and tags lives with the hex map (shared
   // by every document about that world), or with this document if it has no map
-  const [tagFilter, setTagFilter] = useState('');          // '' | 'unplaced' | 'untagged' | 'set:<id>' | 'tag:<id>'
+  const [tagFilter, setTagFilter] = useState('');
+  const [regionFolded, setRegionFolded] = useState(() => new Set());   // regions folded in the location list
+  const [regionJump, setRegionJump] = useState(null);                  // region to scroll the location list to          // '' | 'unplaced' | 'untagged' | 'set:<id>' | 'tag:<id>'
   const [tagMenuFor, setTagMenuFor] = useState(null);      // which row's tag menu is open
   const [tagManager, setTagManager] = useState(false);
   const [tagNote, setTagNote] = useState('');
@@ -863,6 +867,23 @@ export default function DocumentPage() {
   const cursorLoc = cursorBlockPos == null ? null : locs.find(l => l.blockPos === cursorBlockPos && l.taggable) || null;
 
   const anyHexes = hexLocations.length > 0 || unplaced.length > 0;
+  // Regions are Heading 1s; the one you're reading is the last one above where you are
+  const regionPositions = outline.filter(h => h.level === 1).map(h => h.pos);
+  const activeRegion = activePos == null ? null : regionPositions.filter(p => p <= activePos).pop() ?? null;
+  const regionCount = pos => locs.filter(l => l.region?.pos === pos).length;
+  const openRegion = pos => {
+    setPlaceFilter('hexes'); setTagFilter('');
+    setRegionFolded(f => { if (!f.has(pos)) return f; const n = new Set(f); n.delete(pos); return n; });
+    setRegionJump({ pos, n: Date.now() });
+  };
+  useEffect(() => {
+    if (!regionJump || placeFilter !== 'hexes') return;
+    const box = outlineRef.current;
+    const el = box?.querySelector(`[data-region="${regionJump.pos}"]`);
+    if (!box || !el) return;
+    box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 40;
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  }, [regionJump, placeFilter]);
   useEffect(() => { if (placeFilter === 'hexes' && !anyHexes) setPlaceFilter(null); }, [placeFilter, anyHexes]);
   // Bring a spot in the document into view: a bit above the middle of the
   // space under the sticky toolbar. Smooth-scrolls, then checks it got there
@@ -1225,6 +1246,10 @@ export default function DocumentPage() {
                     {g.head.text}
                   </button>
                   {isFolded && <span className="doc-outline-count" title={`${g.children.length} sections hidden`}>{g.children.length}</span>}
+                  {g.head.level === 1 && regionCount(g.head.pos) > 0 && (
+                    <button className="doc-region-badge" onClick={() => openRegion(g.head.pos)}
+                      title={`${regionCount(g.head.pos)} location${regionCount(g.head.pos) === 1 ? '' : 's'} in ${g.head.text} — show them`}>⬡ {regionCount(g.head.pos)}</button>
+                  )}
                 </div>
                 {!isFolded && g.children.map(c => (
                   <button key={c.pos} className={`doc-outline-item lvl2 nested${c.level === 3 ? ' deep' : ''}${c.pos === activePos ? ' active' : ''}`}
@@ -1240,7 +1265,7 @@ export default function DocumentPage() {
           {placeFilter === 'hexes' && (() => {
             const canTag = access !== 'view';
             const setOf = tagFilter.startsWith('set:') ? tagSets.find(x => x.id === tagFilter.slice(4)) : null;
-            const row = (l, ctx) => {
+            const row = (l, ctx, showRegion) => {
               const menuKey = `${ctx}|${l.key}`;
               const icons = l.tags.map(t => tagIdx.get(t)?.icon).filter(Boolean);
               return (
@@ -1259,6 +1284,7 @@ export default function DocumentPage() {
                     <b>{l.kind === 'todo' ? 'XXYY' : l.codeNow}</b>
                     {(l.name || l.heading) && <span className={`doc-outline-hexwhere${l.name ? ' named' : ''}`}> {l.name || l.heading}</span>}
                     {l.positions?.length > 1 && <span className="doc-outline-hexn">×{l.positions.length}</span>}
+                    {showRegion && l.region && <span className="doc-loc-region"> · {l.region.name}</span>}
                   </button>
                   {tagMenuFor === menuKey && (
                     <TagMenu tagSets={tagSets} selected={l.tags} title={l.name || (l.kind === 'todo' ? 'Unplaced location' : `Hex ${l.codeNow}`)}
@@ -1287,7 +1313,7 @@ export default function DocumentPage() {
                     return (
                       <div key={t.id} className="doc-taggroup">
                         <div className="doc-taggroup-head"><span className="tag-icon">{t.icon}</span> {t.name} {here.length > 0 && <span className="doc-outline-hexn">{here.length}</span>}</div>
-                        {here.length ? here.map(l => row(l, t.id)) : <div className="doc-taggroup-missing">Not in this document yet</div>}
+                        {here.length ? here.map(l => row(l, t.id, true)) : <div className="doc-taggroup-missing">Not in this document yet</div>}
                       </div>
                     );
                   })}
@@ -1297,9 +1323,35 @@ export default function DocumentPage() {
             } else {
               const shownLocs = locs.filter(l => !tagFilter ? true : tagFilter === 'unplaced' ? l.kind === 'todo'
                 : tagFilter === 'untagged' ? !l.tags.length : l.tags.includes(tagFilter.slice(4)));
-              body = shownLocs.length ? shownLocs.map((l, i) => (
-                <div key={l.key} className={i > 0 && shownLocs[i - 1].kind !== l.kind ? 'doc-loc-newgroup' : ''}>{row(l, 'all')}</div>
-              )) : <div className="adv-muted" style={{ paddingLeft: 12 }}>No locations here.</div>;
+              // Grouped by region (the Heading 1 above each location), in the order they're written
+              const ordered = [...shownLocs].sort((a, b) => (a.defPos ?? a.pos) - (b.defPos ?? b.pos));
+              const groups = [], byRegion = new Map();
+              for (const l of ordered) {
+                const rk = l.region ? l.region.pos : -1;
+                if (!byRegion.has(rk)) { const g = { key: rk, region: l.region, items: [] }; byRegion.set(rk, g); groups.push(g); }
+                byRegion.get(rk).items.push(l);
+              }
+              const anyRegion = groups.some(g => g.region);
+              body = !shownLocs.length ? <div className="adv-muted" style={{ paddingLeft: 12 }}>No locations here.</div>
+                : !anyRegion ? ordered.map(l => row(l, 'all'))
+                : groups.map(g => {
+                  const isFolded = regionFolded.has(g.key);
+                  const toggle = () => setRegionFolded(f => { const n = new Set(f); n.has(g.key) ? n.delete(g.key) : n.add(g.key); return n; });
+                  return (
+                    <div key={g.key} className="doc-region" data-region={g.key}>
+                      <div className="doc-outline-row">
+                        <button className={`doc-outline-caret${isFolded ? ' folded' : ''}`} onClick={toggle} title={isFolded ? 'Show this region’s locations' : 'Hide them'}>▾</button>
+                        <button className={`doc-outline-item doc-region-name${g.region && g.key === activeRegion ? ' active' : ''}`}
+                          title={g.region ? `Go to the ${g.region.name} heading` : 'Locations written before the first Heading 1'}
+                          onClick={() => (g.region ? goTo(g.region.pos) : toggle())}>
+                          {g.region ? g.region.name : 'Before the first region'}
+                        </button>
+                        <span className="doc-outline-count" title={`${g.items.length} location${g.items.length === 1 ? '' : 's'}`}>{g.items.length}</span>
+                      </div>
+                      {!isFolded && g.items.map(l => row(l, 'all'))}
+                    </div>
+                  );
+                });
             }
             return (
               <div className="doc-outline-hexes">
