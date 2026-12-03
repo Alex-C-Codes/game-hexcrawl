@@ -80,7 +80,7 @@ function HexCard({ id, label }) {
         </ul>
       )}
       <div className="doc-card-actions">
-        <a className="adv-btn small" href={openPath('hex', id)} target="_blank" rel="noreferrer">Open on map ↗</a>
+        <a className="adv-btn small doc-editlink" href={openPath('hex', id)} target="_blank" rel="noreferrer">Open on map ↗</a>
       </div>
     </div>
   );
@@ -94,8 +94,8 @@ function ItemCard({ id, kind, label, onOpenDoc, embedded, variant, onVariant, la
       {k === 'document' && onOpenDoc
         ? <button className="adv-btn small" onClick={() => onOpenDoc(id)}>Go to document</button>
         : embedded
-          ? <button className="adv-btn small" onClick={() => editItem(k, id)}>Edit {LINK_KINDS[k]?.label?.toLowerCase() || 'item'}</button>
-          : <a className="adv-btn small" href={openPath(k, id)} target="_blank" rel="noreferrer">Open {LINK_KINDS[k]?.label?.toLowerCase() || 'item'} ↗</a>}
+          ? <button className="adv-btn small doc-editlink" onClick={() => editItem(k, id)}>Edit {LINK_KINDS[k]?.label?.toLowerCase() || 'item'}</button>
+          : <a className="adv-btn small doc-editlink" href={openPath(k, id)} target="_blank" rel="noreferrer">Open {LINK_KINDS[k]?.label?.toLowerCase() || 'item'} ↗</a>}
     </div>
   );
   if (loading) return <div className="doc-card"><div className="adv-muted">Loading {label}…</div></div>;
@@ -262,7 +262,7 @@ function HexMapFigure({ item, variant = 'dm', onVariant, layer = 'all', onLayer,
           </div>
         )}
         <button className="adv-btn small" onClick={() => explore(list[0])} title="Pan and zoom it in the map panel beside the page">Explore ⤢</button>
-        <button className="adv-btn small" onClick={() => window.open(openPath('hexmap', item.id), '_blank')}>Edit map ↗</button>
+        <button className="adv-btn small doc-editlink" onClick={() => window.open(openPath('hexmap', item.id), '_blank')}>Edit map ↗</button>
       </div>
       {!pages && <div className="doc-dungeon-loading">Drawing {item.name}…</div>}
       {pages && !pages.length && <div className="doc-dungeon-loading">{item.name}: nothing painted yet.</div>}
@@ -372,7 +372,7 @@ function MapFigure({ item, variant = 'dm', onVariant, layer = 'all', onLayer, ca
           </div>
         )}
         <button className="adv-btn small" onClick={() => setZoom(true)}>Explore ⤢</button>
-        <button className="adv-btn small" onClick={() => editItem('battlemap', item.id)}>Edit dungeon ↗</button>
+        <button className="adv-btn small doc-editlink" onClick={() => editItem('battlemap', item.id)}>Edit dungeon ↗</button>
       </div>
       {!pages && <div className="doc-dungeon-loading">Drawing {item.name}…</div>}
       {pages && !pages.length && <div className="doc-dungeon-loading">{item.name}: nothing drawn yet.</div>}
