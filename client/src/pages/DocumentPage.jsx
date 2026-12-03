@@ -26,11 +26,8 @@ const EMBED_KINDS = new Set(EMBEDDABLE);
 function sectionDungeon(doc, pos, level) {
   if (!doc) return null;
   let found = null, started = false, done = false;
-  const look = node => node.descendants(c => {
-    if (found) return false;
-    if ((c.type.name === 'libLink' || c.type.name === 'entryEmbed') && c.attrs.kind === 'battlemap' && c.attrs.id) found = { id: c.attrs.id, name: c.attrs.label || 'Dungeon' };
-    return !found;
-  });
+  const hit = c => { if ((c.type.name === 'libLink' || c.type.name === 'entryEmbed') && c.attrs.kind === 'battlemap' && c.attrs.id) found = { id: c.attrs.id, name: c.attrs.label || 'Dungeon' }; };
+  const look = node => { hit(node); if (!found) node.descendants(c => { if (found) return false; hit(c); return !found; }); };   // a map embedded as its own block, or linked in the text
   doc.forEach((node, p) => {
     if (done || found) return;
     if (p === pos) { started = true; look(node); return; }
@@ -66,6 +63,8 @@ export default function DocumentPage() {
   const contentId = searchParams.get('id') || null;
   const hexParamRef = useRef(null);
   hexParamRef.current = searchParams.get('hex');
+  const roomParamRef = useRef(null);
+  roomParamRef.current = searchParams.get('room');   // opened at a room of a dungeon key
   const [id, setId] = useState(() => contentId || crypto.randomUUID());
   const [name, setName] = useState('Untitled Document');
   const [status, setStatus] = useState('saved');       // saved | dirty | saving | error
@@ -280,6 +279,15 @@ export default function DocumentPage() {
       loadedRef.current = true;
       if (wasArticle) markDirty(); else setStatus('saved');   // an old article is saved straight back as a document
       // Opened from a hex map's "Mentioned in" list: show where that hex is written about
+      const room = roomParamRef.current;
+      if (room) setTimeout(() => {
+        const sec = docSections(editor.getJSON()).find(x => x.key === String(room).toUpperCase());
+        const el = sec && editor.view.dom.children[sec.index];
+        if (!el) return;
+        el.scrollIntoView({ block: 'start' });
+        el.classList.add('doc-room-flash');
+        setTimeout(() => el.classList.remove('doc-room-flash'), 2600);
+      }, 350);
       const hx = hexParamRef.current;
       if (hx) setTimeout(() => {
         const el = document.querySelector(`.doc-body .doc-hex[data-id="${CSS.escape(hx)}"]`);
@@ -768,15 +776,17 @@ export default function DocumentPage() {
     for (const { l } of all) {
       const b = l.block, a = l.anchor;
       if (b?.isHeading) {
-        l.place = b.place; l.typePos = b.pos; claimed.add(b.pos);
+        l.place = b.place; l.typePos = b.pos; l.typeLevel = b.level; claimed.add(b.pos);
         l.points = b.place && b.top ? sectionPoints(b.pos, b.level) : [];
       } else if (a?.place && !claimed.has(a.pos)) {
-        l.place = a.place; l.typePos = a.pos; claimed.add(a.pos);
+        l.place = a.place; l.typePos = a.pos; l.typeLevel = a.level; claimed.add(a.pos);
         l.points = sectionPoints(a.pos, a.level);
       } else {
         l.place = b?.place || null; l.typePos = b?.pos;
         l.points = b?.place && b.top ? listPoints(b.pos) : [];
       }
+      // Its dungeon map: linked in its own section (a settlement only up to its first place)
+      l.dungeon = l.typePos != null ? sectionDungeon(docDoc, l.typePos, l.typeLevel && l.place !== 'settlement' ? l.typeLevel : 9) : null;
       delete l.block; delete l.anchor;
     }
     return { hexLocations, unplaced: todo };
@@ -861,13 +871,45 @@ export default function DocumentPage() {
     window.addEventListener('focus', load);
     return () => window.removeEventListener('focus', load);
   }, []);
-  const openDungeonKey = d => {
+  const openDungeonKey = (d, room) => {
     const key = keyDocs[d.id];
-    if (key) setDrawer({ kind: 'document', id: key.id });
+    if (key) setDrawer({ kind: 'document', id: key.id, room: room || null });
     else window.open(`/create/document?attach=battlemap:${d.id}`, '_blank');
   };
   // Number a place's points of interest 1, 2, 3… in the order they're written
   // (like dungeon chambers, to match the numbers on its map)
+  // A dungeon map's rooms, from its key (numbered headings matching the map's markers)
+  const [roomsOpen, setRoomsOpen] = useState(() => new Set());
+  const toggleRooms = k => setRoomsOpen(o => { const n = new Set(o); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const roomsOf = d => { const key = d && keyDocs[d.id]; return key ? docSections(key.data?.doc).filter(x => x.key) : null; };
+  const dungeonBadge = (k, d) => {
+    const rooms = roomsOf(d);
+    return (
+      <button className={`doc-pt-dungeon${roomsOpen.has(k) ? ' open' : ''}`} onClick={() => (rooms ? toggleRooms(k) : openDungeonKey(d))}
+        title={rooms ? `${d.name}: ${rooms.length} room${rooms.length === 1 ? '' : 's'} — show them` : `${d.name} has no key yet — write one`}>
+        ⚔️{rooms ? ` ${roomsOpen.has(k) ? '▾' : '▸'} ${rooms.length}` : '+'}
+      </button>
+    );
+  };
+  const roomList = (k, d) => {
+    const rooms = roomsOf(d);
+    if (!rooms || !roomsOpen.has(k)) return null;
+    return (
+      <div className="doc-loc-pointlist doc-rooms">
+        <div className="doc-rooms-head" title={`Rooms in the key for ${d.name}`}>⚔️ {d.name}</div>
+        {rooms.map(r => (
+          <div key={r.index} className="doc-loc-pointrow">
+            <span className="doc-pt-num">{r.key}</span>
+            <button className="doc-outline-item doc-loc-point" onClick={() => openDungeonKey(d, r.key)} title={`Open the key at ${r.title}`}>
+              {headingNumber(r.title)?.label || r.title.replace(/\.$/, '')}
+            </button>
+          </div>
+        ))}
+        {!rooms.length && <div className="adv-muted" style={{ fontSize: '0.72rem', paddingLeft: 6 }}>No numbered rooms in its key yet.</div>}
+        <button className="doc-pt-renumber" onClick={() => openDungeonKey(d)}>Open the key beside the page</button>
+      </div>
+    );
+  };
   const numberPoints = pts => {
     if (!editor || access === 'view') return;
     const heads = pts.filter(p => p.level < 9);
@@ -898,7 +940,7 @@ export default function DocumentPage() {
     return (
       <div className="doc-loc-pointlist">
         {ordered.map(pt => (
-          <div key={pt.pos} className={`doc-loc-pointrow lvl${Math.min(pt.level, 9)}`}>
+          <div key={pt.pos} className={`doc-loc-pointrow wrap lvl${Math.min(pt.level, 9)}`}>
             <span className={`doc-pt-num${pt.num == null ? ' none' : ''}${dupes.includes(pt.num) ? ' dupe' : ''}`} title={pt.num == null ? 'No number yet' : dupes.includes(pt.num) ? `Two places are numbered ${pt.num}` : `Number ${pt.num} on the map`}>{pt.num ?? '–'}</span>
             {access !== 'view'
               ? <EmojiPicker value={pt.icon || ''} allowNone className="emoji-mini" title="Emoji for this place" onChange={ic => setPointIcon(pt.pos, ic)} />
@@ -906,16 +948,8 @@ export default function DocumentPage() {
             <button className="doc-outline-item doc-loc-point" onClick={() => goTo(pt.pos)} title={pt.name}>
               {pt.place && <span className={`doc-loc-type type-${pt.place}`} title={PLACE_KINDS[pt.place]?.label}>{PLACE_KINDS[pt.place]?.icon}</span>}{pt.label}
             </button>
-            {pt.dungeon && (() => {
-              const key = keyDocs[pt.dungeon.id];
-              const rooms = key ? docSections(key.data?.doc).filter(x => x.key).length : 0;
-              return (
-                <button className="doc-pt-dungeon" onClick={() => openDungeonKey(pt.dungeon)}
-                  title={key ? `${pt.dungeon.name}: ${rooms} room${rooms === 1 ? '' : 's'} in its key — open the key beside the page` : `${pt.dungeon.name} has no key yet — write one`}>
-                  ⚔️{key ? ` ${rooms}` : '+'}
-                </button>
-              );
-            })()}
+            {pt.dungeon && dungeonBadge(`pt:${pt.pos}`, pt.dungeon)}
+            {pt.dungeon && roomList(`pt:${pt.pos}`, pt.dungeon)}
           </div>
         ))}
         {access !== 'view' && heads.length > 1 && (unnumbered > 0 || dupes.length > 0) && (
@@ -1461,6 +1495,7 @@ export default function DocumentPage() {
                         {c.icon && <span className="doc-outline-place">{c.icon}</span>}
                         {c.text}
                       </button>
+                      {c.place && (() => { const d = sectionDungeon(editor?.state.doc, c.pos, c.place === 'settlement' ? 9 : c.level); return d && dungeonBadge(`h:${c.pos}`, d); })()}
                       {subsByPos.has(c.pos) && (
                         <button className={`doc-loc-points${subOpen.has(c.pos) ? ' open' : ''}`} title={`${subsByPos.get(c.pos).length} places inside — show them`}
                           onClick={() => setSubOpen(o => { const n = new Set(o); n.has(c.pos) ? n.delete(c.pos) : n.add(c.pos); return n; })}>
@@ -1468,6 +1503,7 @@ export default function DocumentPage() {
                         </button>
                       )}
                     </div>
+                    {c.place && (() => { const d = sectionDungeon(editor?.state.doc, c.pos, c.place === 'settlement' ? 9 : c.level); return d && roomList(`h:${c.pos}`, d); })()}
                     {subOpen.has(c.pos) && subsByPos.has(c.pos) && pointList(subsByPos.get(c.pos))}
                   </div>
                 ))}
@@ -1506,7 +1542,9 @@ export default function DocumentPage() {
                       {pointsOpen.has(l.key) ? '▾' : '▸'} {l.points.length}
                     </button>
                   )}
+                  {l.dungeon && dungeonBadge(`loc:${l.key}`, l.dungeon)}
                   {l.points?.length > 0 && pointsOpen.has(l.key) && pointList(l.points)}
+                  {l.dungeon && roomList(`loc:${l.key}`, l.dungeon)}
                   {tagMenuFor === menuKey && (
                     <TagMenu tagSets={tagSets} selected={l.tags} title={l.name || (l.kind === 'todo' ? 'Unplaced location' : `Hex ${l.codeNow}`)}
                       place={l.place} placeKinds={PLACE_KINDS} onPlace={k => setLocPlace(l, k)}
@@ -1735,7 +1773,7 @@ export default function DocumentPage() {
             <a className="adv-btn small" href={openPath(drawer.kind, drawer.id)} target="_blank" rel="noreferrer">Full page ↗</a>
             <button className="adv-btn small primary" onClick={closeDrawer}>Done</button>
           </div>
-          <iframe key={drawer.id} title="Editor" src={`${openPath(drawer.kind, drawer.id)}&embed=1`} />
+          <iframe key={drawer.id + ':' + (drawer.room || '')} title="Editor" src={`${openPath(drawer.kind, drawer.id)}&embed=1${drawer.room ? `&room=${encodeURIComponent(drawer.room)}` : ''}`} />
         </div>
       )}
 
