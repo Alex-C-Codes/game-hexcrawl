@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { getById, getByType, upsert } from '../lib/storage';
 import {
-  VISIBILITY, SIGHT_DEFAULTS, linkedRefs, isIncluded,
+  VISIBILITY, SIGHT_DEFAULTS, RAIL_DEFAULTS, screenDocIds, linkedRefs, isIncluded,
   publishAdventure, getPublishedMeta, setPublishedVisibility, unpublishAdventure, shareUrl,
 } from '../lib/adventure';
 import HexmapView from '../components/HexmapView';
@@ -20,9 +20,10 @@ export default function AdventurePage() {
 
   const [id] = useState(() => contentId || crypto.randomUUID());
   const [name, setName] = useState('Untitled Adventure');
-  const [data, setData] = useState({ description: '', hexmapId: null, start: null, visibility: 'explored', sight: { ...SIGHT_DEFAULTS }, include: {} });
+  const [data, setData] = useState({ description: '', hexmapId: null, start: null, visibility: 'explored', sight: { ...SIGHT_DEFAULTS }, rail: { ...RAIL_DEFAULTS }, include: {} });
   const [hexmaps, setHexmaps] = useState([]);
   const [tables, setTables] = useState([]);
+  const [docs, setDocs] = useState([]);           // your documents, for the DM screen
   const [hexmap, setHexmap] = useState(null);   // full library item of the chosen map
   const [saved, setSaved] = useState(true);
   const [published, setPublished] = useState(null);
@@ -37,11 +38,12 @@ export default function AdventurePage() {
     (async () => {
       setHexmaps(await getByType('hexmap'));
       getByType('encounter_table').then(setTables).catch(() => {});
+      getByType('document').then(list => setDocs(list.filter(d => !d.data?.attachedTo))).catch(() => {});
       if (!contentId) return;
       const item = await getById(contentId);
       if (item) {
         setName(item.name || 'Untitled Adventure');
-        setData(d => ({ ...d, ...item.data, sight: { ...SIGHT_DEFAULTS, ...(item.data?.sight || {}) }, include: item.data?.include || {} }));
+        setData(d => ({ ...d, ...item.data, sight: { ...SIGHT_DEFAULTS, ...(item.data?.sight || {}) }, rail: { ...RAIL_DEFAULTS, ...(item.data?.rail || {}) }, include: item.data?.include || {} }));
         setSavedVisibility(item.data?.visibility || 'explored');
       }
       try { setPublished(await getPublishedMeta(contentId)); } catch { /* table not set up yet */ }
@@ -172,6 +174,38 @@ export default function AdventurePage() {
           )}
 
           <div>
+            <h2>DM screen</h2>
+            {(() => {
+              const chosen = new Set(screenDocIds(data, docs));
+              const toggle = did => { const next = new Set(chosen); next.has(did) ? next.delete(did) : next.add(did); update({ documents: docs.filter(d => next.has(d.id)).map(d => d.id) }); };
+              const onMap = docs.filter(d => d.data?.hexmapId && d.data.hexmapId === data.hexmapId);
+              const others = docs.filter(d => !onMap.includes(d));
+              const row = d => (
+                <label key={d.id} className="adv-radio">
+                  <input type="checkbox" checked={chosen.has(d.id)} onChange={() => toggle(d.id)} />
+                  <span>📖 {d.name}{d.data?.hexmapId === data.hexmapId && data.hexmapId ? <span className="adv-muted"> · uses this map</span> : null}</span>
+                </label>
+              );
+              return (
+                <>
+                  <div className="adv-muted" style={{ marginBottom: 4 }}>
+                    Documents to keep beside the map while you run a session, with the dungeons they show. Only you see them — never the players or the share link.
+                  </div>
+                  {!docs.length && <div className="adv-muted">You have no documents yet.</div>}
+                  {onMap.map(row)}
+                  {others.length > 0 && (
+                    <details className="adv-moredocs" open={others.some(d => chosen.has(d.id))}>
+                      <summary className="adv-muted">Other documents ({others.length})</summary>
+                      {others.map(row)}
+                    </details>
+                  )}
+                  {!Array.isArray(data.documents) && onMap.length > 0 && <div className="adv-muted">Documents that use this hex map are included automatically.</div>}
+                </>
+              );
+            })()}
+          </div>
+
+          <div>
             <h2>Who can see it</h2>
             {Object.entries(VISIBILITY).map(([k, v]) => (
               <label key={k} className="adv-radio">
@@ -193,6 +227,33 @@ export default function AdventurePage() {
               ))}
             </div>
             <div className="adv-muted" style={{ marginTop: 6 }}>How far the party sees around them as they travel.</div>
+          </div>
+
+          <div>
+            <h2>Lightning rail</h2>
+            <div className="adv-sight adv-rail-settings">
+              <label className="adv-field">Minutes per hex
+                <input type="number" min={1} max={600} step={1} value={data.rail.minutesPerHex}
+                  onChange={e => update({ rail: { ...data.rail, minutesPerHex: Math.max(1, Math.min(600, Math.round(Number(e.target.value) || 1))) } })} />
+              </label>
+              <label className="adv-field">Wait to board (hours)
+                <input type="number" min={0} max={48} step={0.25} value={data.rail.boardHours}
+                  onChange={e => update({ rail: { ...data.rail, boardHours: Math.max(0, Math.min(48, Number(e.target.value) || 0)) } })} />
+              </label>
+              <div className="adv-muted adv-rail-summary">
+                {(() => {
+                  const h = data.rail.minutesPerHex / 60;
+                  const ten = data.rail.boardHours + 10 * h;
+                  return `10 hexes by rail: ${+ten.toFixed(2)} h, including the wait. On foot, that's about 40–70 h.`;
+                })()}
+              </div>
+            </div>
+            <div className="adv-muted" style={{ marginTop: 6 }}>
+              Parties on foot or mounted ride lightning rail routes on your hex map. The wait applies each time they get on.
+              {(RAIL_DEFAULTS.minutesPerHex !== data.rail.minutesPerHex || RAIL_DEFAULTS.boardHours !== data.rail.boardHours) && (
+                <> <button className="adv-btn small" onClick={() => update({ rail: { ...RAIL_DEFAULTS } })}>Reset to 15 min / 1 h</button></>
+              )}
+            </div>
           </div>
 
           <div>

@@ -27,9 +27,12 @@ export function docExtensions(getItems, placeholder, hexOptions) {
 }
 
 // Read-only view of a document (or a slice of one), with link pop-ups.
-// Clicking a link opens the item in a new tab.
-export default function DocView({ doc, compact }) {
-  const editor = useEditor({ extensions: docExtensions(() => []), editable: false, content: doc || '', editorProps: { attributes: { class: 'doc-body' } } });
+// Clicking a link opens the item in a new tab, unless onLinkClick(kind, id)
+// handles it (returns true). hexMap ({ id, origin }) keeps hex numbers live.
+export default function DocView({ doc, compact, hexMap, onLinkClick, className }) {
+  const hexMapRef = useRef(hexMap);
+  hexMapRef.current = hexMap;
+  const editor = useEditor({ extensions: docExtensions(() => [], null, { getHexMap: () => hexMapRef.current || null }), editable: false, content: doc || '', editorProps: { attributes: { class: 'doc-body' } } });
   useEffect(() => { if (editor && doc) editor.commands.setContent(doc, { emitUpdate: false }); }, [editor, doc]);
   const [hover, setHover] = useState(null);
   const timer = useRef(null);
@@ -52,11 +55,11 @@ export default function DocView({ doc, compact }) {
     const a = e.target.closest?.('a[href]');
     if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); return; }
     const l = linkOf(e);
-    if (l) { e.preventDefault(); window.open(openPath(l.kind, l.id), '_blank'); }
+    if (l) { e.preventDefault(); if (!onLinkClick?.(l.kind, l.id)) window.open(openPath(l.kind, l.id), '_blank'); }
   };
 
   return (
-    <div className={`doc-view${compact ? ' compact' : ''}`} onMouseOver={onOver} onMouseOut={onOut} onClick={onClick}>
+    <div className={`doc-view${compact ? ' compact' : ''}${className ? ' ' + className : ''}`} onMouseOver={onOver} onMouseOut={onOut} onClick={onClick}>
       <EditorContent editor={editor} />
       {hover && (
         <div className="doc-hovercard" style={hover.below ? { left: hover.x, top: hover.y } : { left: hover.x, bottom: window.innerHeight - hover.top + 6 }}

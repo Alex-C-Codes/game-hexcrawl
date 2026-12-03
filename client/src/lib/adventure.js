@@ -5,7 +5,7 @@
 // public_view — what anyone with the link may see, already filtered for the
 //               adventure's visibility setting. Secrets never go in here.
 import { supabase } from './supabaseClient';
-import { getById } from './storage';
+import { getById, getByType } from './storage';
 import { tableIdsUsed, DEFAULT_RULE } from './encounters';
 import { stripDungeon, playerDungeonData, revealedDungeonData } from './dungeon';
 import { fragmentIdsUsed } from './fragments';
@@ -21,6 +21,15 @@ export const VISIBILITY = {
 };
 
 // How far the party can see, in hexes. Terrain and travel mode raise it.
+// Lightning rail: minutes to cross a hex aboard, and hours waiting to board
+export const RAIL_DEFAULTS = { minutesPerHex: 15, boardHours: 1 };
+export function railSettings(rail) {
+  const r = { ...RAIL_DEFAULTS, ...(rail || {}) };
+  const mins = Math.max(1, Math.min(600, Number(r.minutesPerHex) || RAIL_DEFAULTS.minutesPerHex));
+  const wait = Math.max(0, Math.min(48, Number(r.boardHours) >= 0 ? Number(r.boardHours) : RAIL_DEFAULTS.boardHours));
+  return { minutesPerHex: mins, boardHours: wait, hoursPerHex: mins / 60 };
+}
+
 export const SIGHT_DEFAULTS = { base: 1, hills: 2, mountain: 3, airship: 4 };
 const HILL_BIOMES     = new Set(['hills', 'highland', 'clockwork']);
 const MOUNTAIN_BIOMES = new Set(['mountain', 'slagmountain', 'crystal']);
@@ -91,6 +100,24 @@ export function initialExplored(dm) {
 function docHtml(data) {
   if (data?.doc) { try { return generateHTML(data.doc, docExtensions(() => [])); } catch { return ''; } }
   return data?.html || '';
+}
+
+// ── DM screen ── the documents a DM reads beside the map during play. Unless
+// chosen by hand, every document that uses this adventure's hex map.
+export function screenDocIds(adventureData, allDocs) {
+  if (Array.isArray(adventureData?.documents)) return adventureData.documents;
+  return (allDocs || []).filter(d => !d.data?.attachedTo && d.data?.hexmapId && d.data.hexmapId === adventureData?.hexmapId).map(d => d.id);
+}
+// Dungeons a document shows or links to
+export function docDungeonIds(doc) {
+  const ids = new Set();
+  const walk = n => {
+    if (!n) return;
+    if ((n.type === 'libLink' || n.type === 'entryEmbed') && n.attrs?.kind === 'battlemap' && n.attrs.id) ids.add(n.attrs.id);
+    (n.content || []).forEach(walk);
+  };
+  walk(doc);
+  return [...ids];
 }
 
 // ── Public view ──
@@ -180,10 +207,19 @@ export async function publishAdventure(adventure) {
   const fragments = {};
   for (const f of fragItems) if (f?.type === 'fragment') fragments[f.id] = { name: f.name, data: f.data };
 
+  // DM screen: the chosen documents, and the dungeons they show (never on the share link)
+  let allDocs = [];
+  if (!Array.isArray(a.documents)) allDocs = await getByType('document').catch(() => []);
+  const docItems = await Promise.all(screenDocIds(a, allDocs).map(did => getById(did).catch(() => null)));
+  const documents = {}, screenDungeons = {};
+  for (const d of docItems) if (d && (d.type === 'document' || d.type === 'article')) documents[d.id] = { name: d.name, data: d.data };
+  const extraDungeonIds = [...new Set(Object.values(documents).flatMap(d => docDungeonIds(d.data?.doc)))].filter(bid => !battlemaps[bid]);
+  for (const b of await Promise.all(extraDungeonIds.map(bid => getById(bid).catch(() => null)))) if (b?.type === 'battlemap') screenDungeons[b.id] = { name: b.name, data: b.data };
+
   const dm = {
-    adventure: { name: adventure.name, description: a.description || '', start: a.start || null, sight: { ...SIGHT_DEFAULTS, ...(a.sight || {}) }, encounters },
+    adventure: { name: adventure.name, description: a.description || '', start: a.start || null, sight: { ...SIGHT_DEFAULTS, ...(a.sight || {}) }, rail: railSettings(a.rail), encounters },
     hexmap: { id: hexmap.id, name: hexmap.name, data: hexmap.data },
-    battlemaps, articles, include, encounterTables, fragments,
+    battlemaps, articles, include, encounterTables, fragments, documents, screenDungeons,
   };
 
   const visibility = VISIBILITY[a.visibility] ? a.visibility : 'explored';

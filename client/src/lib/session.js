@@ -1,7 +1,7 @@
 // Hosted play sessions: one running game of a published adventure.
 // The DM's browser holds the session and saves it to play_sessions.
 import { supabase } from './supabaseClient';
-import { hexKey, hexesWithin, sightRadius, buildPublicView, initialExplored } from './adventure';
+import { hexKey, hexesWithin, sightRadius, buildPublicView, initialExplored, railSettings } from './adventure';
 
 export const TRAVEL_MODES = {
   foot:    { label: 'On foot' },
@@ -44,7 +44,8 @@ function neighbours(q, r) {
 
 // Lightning rail: people on foot or mounted can ride it. Getting on means
 // waiting for the next train; after that it's fast, whatever the terrain.
-export const RAIL = { hoursPerHex: 0.25, boardHours: 1 };
+// Each adventure sets its own speed and wait (railSettings); these are the defaults.
+export const RAIL = railSettings();
 const RAIL_TYPES = new Set(['lightning_rail']);
 export const canRideRail = mode => mode === 'foot' || mode === 'mounted';
 
@@ -79,7 +80,7 @@ function railNext(index, k) {
 // Quickest route (Dijkstra on hours). Returns { points (excluding the start),
 // hours, roadSteps, railSteps, steps: [{ hours, rail, board }] per point } or null.
 // The search tracks whether the party is aboard a train, so boarding is paid once per ride.
-export function findPath(index, from, to, mode) {
+export function findPath(index, from, to, mode, rail = RAIL) {
   const start = hexKey(from.q, from.r), goal = hexKey(to.q, to.r);
   if (start === goal) return { points: [], hours: 0, roadSteps: 0, railSteps: 0, steps: [] };
   if (!index.biomes.has(goal)) return null;
@@ -113,7 +114,7 @@ export function findPath(index, from, to, mode) {
     }
     if (ride) for (const nk of railNext(index, k)) {
       if (!index.biomes.has(nk)) continue;
-      relax(nk, true, RAIL.hoursPerHex + (onRail ? 0 : RAIL.boardHours), { rail: true, board: !onRail });
+      relax(nk, true, rail.hoursPerHex + (onRail ? 0 : rail.boardHours), { rail: true, board: !onRail });
     }
   }
   if (!goalS) return null;

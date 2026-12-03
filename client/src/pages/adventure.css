@@ -254,3 +254,33 @@
 .key-index-item { min-width: 26px; height: 26px; border-radius: 13px; border: 1px solid #5a4a28; background: none; color: #c9a84c; font-family: Georgia, serif; font-size: 0.74rem; cursor: pointer; padding: 0 6px; }
 .key-index-item.active, .key-index-item:hover { background: #c9a84c; color: #15110a; }
 .adv-rail { color: #6ee8ff; font-size: 0.74rem; }
+.adv-rail-settings { grid-template-columns: 1fr 1fr 2fr; align-items: end; }
+.adv-rail-summary { align-self: center; }
+@media (max-width: 700px) { .adv-rail-settings { grid-template-columns: 1fr 1fr; } }
+
+/* DM screen: documents and dungeons beside the map */
+.dm-screen { position: relative; flex: none; min-width: 300px; max-width: 70vw; display: flex; flex-direction: column; min-height: 0;
+  background: #0e0c0a; border-left: 1px solid #2a2418; }
+.dm-screen-resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 5; }
+.dm-screen-resize:hover, body.doc-resizing .dm-screen-resize { background: linear-gradient(90deg, transparent 2px, rgba(201,168,76,0.45) 2px, rgba(201,168,76,0.45) 5px, transparent 5px); }
+body.doc-resizing { cursor: col-resize; user-select: none; }
+.dm-screen-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 4px; }
+.dm-screen-title { color: #c9a84c; font-family: Georgia, serif; font-size: 0.72rem; letter-spacing: 0.16em; text-transform: uppercase; }
+.dm-screen-tabs { display: flex; gap: 4px; padding: 4px 10px 8px; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid #2a2418; flex: none; }
+.dm-screen-tabs button { flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #15120d; border: 1px solid #2a2418; border-radius: 4px;
+  color: #8a8070; font-family: Georgia, serif; font-size: 0.78rem; padding: 4px 10px; cursor: pointer; }
+.dm-screen-tabs button:hover { color: #e8d8a8; border-color: #5a4a28; }
+.dm-screen-tabs button.active { color: #f0d890; border-color: #c9a84c; background: rgba(201,168,76,0.1); }
+.dm-screen-tabs button.dungeon.active { color: #f0c0a8; border-color: #9a5a48; background: rgba(150,70,50,0.12); }
+.dm-screen-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border-bottom: 1px solid #1e1a12; flex: none; }
+.dm-screen-bar select { min-width: 0; max-width: 60%; background: #0e0c0a; color: #e6dfcf; border: 1px solid #4a3c20; border-radius: 3px; padding: 3px 6px; font-family: Georgia, serif; font-size: 0.8rem; }
+.dm-screen-party { color: #ffd24a !important; border-color: #8a7030 !important; }
+.dm-screen-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px 40px; scrollbar-width: thin; scrollbar-color: #3a3020 transparent; }
+.dm-screen-doc .doc-body { font-size: 0.95rem; }
+.dm-screen-dungeon { flex: 1; min-height: 0; display: flex; }
+.dm-screen-dungeon > * { flex: 1; min-width: 0; }
+.dm-screen-empty { padding: 20px 14px; }
+.adv-btn.active { color: #f0d890; border-color: #c9a84c; }
+.adv-docmentions { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.adv-moredocs summary { cursor: pointer; margin: 4px 0; }
+@media (max-width: 1100px) { .dm-screen { width: 100% !important; max-width: none; height: 70vh; border-left: none; border-top: 1px solid #2a2418; } .dm-screen-resize { display: none; } }

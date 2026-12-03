@@ -119,7 +119,7 @@ export function hexMentions(docs, mapId) {
     let heading = null;
     const walk = (node, top) => {
       if (!node) return;
-      if (top && node.type === 'heading') heading = (node.content || []).map(c => c.text || '').join('').trim() || null;
+      if (top && node.type === 'heading') heading = (node.content || []).map(c => c.text || '').join('').trim().replace(/\.$/, '') || null;
       if (node.type === 'hexRef' && node.attrs?.map === mapId) {
         const k = node.attrs.q + ',' + node.attrs.r;
         if (!out.has(k)) out.set(k, []);

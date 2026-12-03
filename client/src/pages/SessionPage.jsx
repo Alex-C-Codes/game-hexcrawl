@@ -4,7 +4,10 @@ import HexmapView, { focusHex } from '../components/HexmapView';
 import DungeonView from '../components/DungeonView';
 import RationsWidget from '../components/RationsWidget';
 import { applyFragment, fragmentsAtHex, fragmentsNearSquare, fragmentPlacements } from '../lib/fragments';
-import { hexKey, hexesWithin, stripDungeon } from '../lib/adventure';
+import { hexKey, hexesWithin, stripDungeon, railSettings, docDungeonIds } from '../lib/adventure';
+import { getById, getByType } from '../lib/storage';
+import { mapOrigin, hexCode, hexMentions } from '../lib/hexcoords';
+import DMScreen from '../components/DMScreen';
 import { roomAt, findEntry, playerDungeonData, dungeonState, toggleKey, addKeys } from '../lib/dungeon';
 import { dungeonKeys } from '../lib/docs';
 import { docSections, dungeonMarkers } from '../lib/docExtensions';
@@ -13,7 +16,7 @@ import { sanitizeHtml } from '../lib/sanitizeHtml';
 import { BIOME_LABEL } from '../lib/biomes';
 import { FREQUENCIES, DEFAULT_RULE, chanceText, checkTimes, rollChance, rollOnTable, tableForHex, sourceLabel } from '../lib/encounters';
 import {
-  TRAVEL_MODES, layerIndex, findPath, hexCost, RAIL, formatTime, formatHours, revealAround,
+  TRAVEL_MODES, layerIndex, findPath, hexCost, formatTime, formatHours, revealAround,
   REST_RULES, MAX_EXHAUSTION, LONG_REST_HOURS, withRestDefaults, passTime, longRest, exhaustionGained,
   exhaustionEffects, hoursUntilExhaustion, withRations, eatRations,
   loadSession, saveSessionState, renameSession, syncExploredToLink, loadPublishedAdventure, getPublishedVersion,
@@ -137,6 +140,64 @@ export default function SessionPage() {
   const layerById = useMemo(() => new Map(layers.map(l => [l.id, l])), [layers]);
   const indexes = useMemo(() => new Map(layers.map(l => [l.id, layerIndex(l)])), [layers]);
   const sight = dm?.adventure?.sight;
+  const rail = useMemo(() => railSettings(dm?.adventure?.rail), [dm]);
+
+  // ── DM screen ── the adventure's documents and dungeons beside the map.
+  // Documents are read live from your library (so edits show up), falling
+  // back to the copy made when the adventure was published.
+  const [screenOpen, setScreenOpen] = useState(() => { try { return localStorage.getItem('hx_dmscreen') !== '0'; } catch { return true; } });
+  const [screenW, setScreenW] = useState(() => { try { return Number(localStorage.getItem('hx_dmscreen_w')) || 460; } catch { return 460; } });
+  useEffect(() => { try { localStorage.setItem('hx_dmscreen', screenOpen ? '1' : '0'); localStorage.setItem('hx_dmscreen_w', String(screenW)); } catch { /* storage off */ } }, [screenOpen, screenW]);
+  const [screenReq, setScreenReq] = useState(null);
+  const [screenMarker, setScreenMarker] = useState(null);
+  const [liveItems, setLiveItems] = useState({});
+  // Adventures published before the DM screen existed have no document list:
+  // use your documents that are written for this adventure's hex map
+  const [mapDocIds, setMapDocIds] = useState([]);
+  useEffect(() => {
+    if (!dm || dm.documents || !dm.hexmap?.id) { setMapDocIds([]); return; }
+    let live = true;
+    getByType('document').then(list => live && setMapDocIds(list.filter(d => !d.data?.attachedTo && d.data?.hexmapId === dm.hexmap.id).map(d => d.id))).catch(() => {});
+    return () => { live = false; };
+  }, [dm]);
+  const screenDocIds = useMemo(() => (dm?.documents ? Object.keys(dm.documents) : mapDocIds), [dm, mapDocIds]);
+  useEffect(() => {
+    if (!screenDocIds.length) return undefined;
+    let live = true;
+    const load = () => Promise.all(screenDocIds.map(did => getById(did).catch(() => null)))
+      .then(list => live && setLiveItems(m => { const n = { ...m }; list.forEach(it => { if (it) n[it.id] = it; }); return n; }));
+    load();
+    window.addEventListener('focus', load);
+    return () => { live = false; window.removeEventListener('focus', load); };
+  }, [screenDocIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const screenDocs = useMemo(() => screenDocIds.map(did => (liveItems[did]
+    ? { id: did, name: liveItems[did].name, data: liveItems[did].data } : dm?.documents?.[did] ? { id: did, ...dm.documents[did] } : null)).filter(Boolean), [screenDocIds, liveItems, dm]);
+  const screenDungeonIds = useMemo(() => [...new Set([
+    ...Object.keys(dm?.screenDungeons || {}), ...Object.keys(dm?.battlemaps || {}),
+    ...screenDocs.flatMap(d => docDungeonIds(d.data?.doc)),
+  ])], [dm, screenDocs]);
+  useEffect(() => {   // dungeons a document gained since publishing
+    const missing = screenDungeonIds.filter(bid => !dm?.battlemaps?.[bid] && !dm?.screenDungeons?.[bid] && !liveItems[bid]);
+    if (!missing.length) return;
+    Promise.all(missing.map(bid => getById(bid).catch(() => null)))
+      .then(list => setLiveItems(m => { const n = { ...m }; list.forEach(it => { if (it?.type === 'battlemap') n[it.id] = it; }); return n; }));
+  }, [screenDungeonIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const screenDungeons = useMemo(() => screenDungeonIds.map(bid => {
+    const b = dm?.battlemaps?.[bid] || dm?.screenDungeons?.[bid] || liveItems[bid];
+    return b ? { id: bid, name: b.name, data: b.data } : null;
+  }).filter(Boolean), [screenDungeonIds, dm, liveItems]);
+  const screenHexMap = useMemo(() => (dm?.hexmap ? { id: dm.hexmap.id, origin: mapOrigin(dm.hexmap.data) } : null), [dm]);
+  const docMentions = useMemo(() => (dm?.hexmap ? hexMentions(screenDocs, dm.hexmap.id) : new Map()), [screenDocs, dm]);
+  // A hex link clicked on the DM screen: show that hex on the map
+  const showHexFromScreen = (q, r) => {
+    if (stateRef.current?.inDungeon) { setReloadNote('Leave the dungeon to see that hex on the map.'); return; }
+    const activeId = layers[window.hexmapGetActiveLayerIndex?.() ?? -1]?.id;
+    const painted = l => (l.hexes || []).some(h => h.q === q && h.r === r);
+    const layer = layers.find(l => l.id === activeId && painted(l)) || layers.find(painted) || layers.find(l => l.id === activeId) || layers[0];
+    if (!layer) return;
+    setScreenMarker({ layerId: layer.id, q, r });
+    focusHex(layer.id, q, r, 1.4);
+  };
 
   // ── Save (debounced) ──
   const firstState = useRef(true);
@@ -462,7 +523,7 @@ export default function SessionPage() {
     const s = stateRef.current;
     if (!s.party) { setPlan({ layerId, target: { q, r }, error: 'Place the party first.' }); return; }
     if (s.party.layerId !== layerId) { setPlan({ layerId, target: { q, r }, error: 'The party is on another layer. Use “Place party here” to move them.' }); return; }
-    const res = findPath(indexes.get(layerId), s.party, { q, r }, s.travelMode);
+    const res = findPath(indexes.get(layerId), s.party, { q, r }, s.travelMode, rail);
     if (!res) setPlan({ layerId, target: { q, r }, error: `No route there ${TRAVEL_MODES[s.travelMode].label.toLowerCase()}.` });
     else if (!res.points.length) setPlan(null);
     else setPlan({ layerId, target: { q, r }, points: res.points, steps: res.steps, hours: res.hours, roadSteps: res.roadSteps, railSteps: res.railSteps });
@@ -515,6 +576,7 @@ export default function SessionPage() {
       }
       if (e.key === 'v' || e.key === 'V') setPlayerView(v => !v);
       if (e.key === 'f' || e.key === 'F') findPartyRef.current?.();
+      if ((e.key === 'd' || e.key === 'D') && !e.metaKey && !e.ctrlKey) setScreenOpen(o => !o);
       if (e.key === 'e' || e.key === 'E') fitRef.current?.();
       if (e.key === 'Escape') { stopTravel(); setPlan(null); }
     };
@@ -699,7 +761,7 @@ export default function SessionPage() {
             <div className="adv-travelbar">
               <span>To <b>{playerView && !(state.explored?.[plan.layerId] || []).includes(hexKey(plan.target.q, plan.target.r))
                 ? 'an unexplored hex' : hexLabel(plan.layerId, plan.target.q, plan.target.r)}</b> · {plan.points.length} hex{plan.points.length === 1 ? '' : 'es'} · {formatHours(plan.hours)}
-                {plan.railSteps ? <span className="adv-rail"> · {plan.railSteps === plan.points.length ? 'all by lightning rail' : `${plan.railSteps} by lightning rail`}{plan.steps?.some(st => st.board) ? ` (incl. ${RAIL.boardHours} h waiting for the train${plan.steps.filter(st => st.board).length > 1 ? ' each time' : ''})` : ''}</span> : null}
+                {plan.railSteps ? <span className="adv-rail"> · {plan.railSteps === plan.points.length ? 'all by lightning rail' : `${plan.railSteps} by lightning rail`}{plan.steps?.some(st => st.board) && rail.boardHours > 0 ? ` (incl. ${formatHours(rail.boardHours)} waiting for the train${plan.steps.filter(st => st.board).length > 1 ? ' each time' : ''})` : ''}</span> : null}
                 {plan.roadSteps ? <span className="adv-muted"> · {plan.roadSteps === plan.points.length ? 'all by road' : `${plan.roadSteps} by road`}</span> : null}</span>
               {!travelling && exhaustionGained(state, plan.hours) > 0 && (
                 <span className="adv-error">+{exhaustionGained(state, plan.hours)} exhaustion on the way without a long rest</span>
@@ -733,10 +795,18 @@ export default function SessionPage() {
         {!inDungeon && (
         <HexmapView key={adventure.id + ':' + adventure.version} data={dm.hexmap.data}
           layerId={state.party?.layerId || dm.adventure.start?.layerId}
-          fog={fog} party={party} path={pathOverlay} pins={pinsOverlay} onHexClick={onHexClick}
+          fog={fog} party={party} path={pathOverlay} pins={pinsOverlay} onHexClick={onHexClick} marker={playerView ? null : screenMarker}
           visibleLayerIds={playerView ? exploredLayers : null} overlayTop={overlayTop} overlayBelow={overlayBelow}>
           {bottomBar}
         </HexmapView>
+        )}
+
+        {!playerView && screenOpen && (
+          <DMScreen docs={screenDocs} dungeons={screenDungeons} hexMap={screenHexMap}
+            partyHex={state.party && !inDungeon ? state.party : null}
+            hexLabel={p => (screenHexMap ? hexCode(screenHexMap.origin, p.q, p.r) : `${p.q}, ${p.r}`)}
+            adventureId={adventure.id}
+            onHex={showHexFromScreen} request={screenReq} width={screenW} onWidth={setScreenW} onClose={() => setScreenOpen(false)} />
         )}
 
         {!playerView && (
@@ -752,7 +822,11 @@ export default function SessionPage() {
               </div>
             </div>
 
-            <button className="adv-btn primary" onClick={() => setPlayerView(true)}>Show player view (V)</button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="adv-btn primary" style={{ flex: 1 }} onClick={() => setPlayerView(true)}>Show player view (V)</button>
+              <button className={`adv-btn${screenOpen ? ' active' : ''}`} onClick={() => setScreenOpen(o => !o)}
+                title="Your documents and dungeons beside the map (D)">📖 DM screen</button>
+            </div>
 
             {inDungeon && (() => {
               const keyDoc = keys[inDungeon.id];
@@ -998,6 +1072,17 @@ export default function SessionPage() {
                 <h2>{hexLabel(selected.layerId, selected.q, selected.r)}</h2>
                 {!(state.explored?.[selected.layerId] || []).includes(hexKey(selected.q, selected.r)) && <div className="adv-muted">Not yet explored by the party.</div>}
                 <button className="adv-btn small" onClick={() => placeParty(selected.layerId, selected.q, selected.r)}>Place party here</button>
+                {(docMentions.get(`${selected.q},${selected.r}`) || []).length > 0 && (
+                  <div className="adv-docmentions">
+                    <div className="adv-muted">On your DM screen{screenHexMap ? ` (hex ${hexCode(screenHexMap.origin, selected.q, selected.r)})` : ''}:</div>
+                    {docMentions.get(`${selected.q},${selected.r}`).map(m => (
+                      <button key={m.docId + (m.heading || '')} className="adv-btn small" style={{ textAlign: 'left' }}
+                        onClick={() => { setScreenOpen(true); setScreenReq({ tab: 'doc:' + m.docId, hexId: `${dm.hexmap.id}:${selected.q},${selected.r}`, nonce: Date.now() }); }}>
+                        📖 {m.docName}{m.heading ? ` › ${m.heading}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {links.map(l => {
                   const isDungeon = l.type === 'battlemap';
                   const item = isDungeon ? dm.battlemaps[l.id] : dm.articles[l.id];

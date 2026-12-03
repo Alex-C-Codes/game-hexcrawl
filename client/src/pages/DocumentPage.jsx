@@ -17,6 +17,11 @@ import './doc.css';
 
 const STYLES = [['p', 'Normal text'], ['1', 'Heading 1'], ['2', 'Heading 2'], ['3', 'Heading 3']];
 const EMBED_KINDS = new Set(EMBEDDABLE);
+const firstGrapheme = str => {
+  try { return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(str)][0]?.segment || ''; } catch { return [...str][0] || ''; }
+};
+// Emojis offered for grouping hex locations in the outline (any emoji can be typed too)
+const HEX_ICONS = ['⭐', '🚩', '🏰', '🏘', '🛖', '⛪', '🗼', '🗝', '🕳', '🗿', '💀', '⚔️', '🐉', '💎', '✨', '📜', '❓', '🏕', '⚓', '🌲', '⛰', '🌊', '🔥', '🛤'];
 
 // Everything a document links to or shows — people it's shared with can view these too
 function docLinkedIds(doc, meta) {
@@ -240,7 +245,7 @@ export default function DocumentPage() {
       setConflict(null);
       myAccess(item).then(a => { if (!live) return; setAccess(a); if (a === 'view') setMode('read'); });
       setName(item.name || 'Untitled Document');
-      setMeta({ attachedTo: item.data?.attachedTo, role: item.data?.role, hexmapId: item.data?.hexmapId });
+      setMeta({ attachedTo: item.data?.attachedTo, role: item.data?.role, hexmapId: item.data?.hexmapId, hexIcons: item.data?.hexIcons || {} });
       editor.commands.setContent(item.data?.doc || item.data?.html || '', { emitUpdate: false });
       const wasArticle = item.type === 'article';
       updateOutline(editor);
@@ -271,7 +276,7 @@ export default function DocumentPage() {
       const doc = editor.getJSON();
       const res = await saveIfUnchanged({ id, type: 'document', name: name.trim() || 'Untitled Document',
         linkedIds: docLinkedIds(doc, meta),
-        data: { ...(meta.attachedTo ? { attachedTo: meta.attachedTo, role: meta.role } : {}), ...(meta.hexmapId ? { hexmapId: meta.hexmapId } : {}), doc, words: editor.storage.characterCount?.words?.() ?? 0 } },
+        data: { ...(meta.attachedTo ? { attachedTo: meta.attachedTo, role: meta.role } : {}), ...(meta.hexmapId ? { hexmapId: meta.hexmapId } : {}), ...(Object.keys(meta.hexIcons || {}).length ? { hexIcons: meta.hexIcons } : {}), doc, words: editor.storage.characterCount?.words?.() ?? 0 } },
         force === true ? null : loadedAtRef.current);
       if (res.conflict) { setConflict(res.conflict); setStatus('conflict'); return; }
       loadedAtRef.current = res.item.updatedAt;
@@ -290,7 +295,7 @@ export default function DocumentPage() {
     loadedRef.current = false;
     loadedAtRef.current = item.updatedAt;
     setName(item.name || 'Untitled Document');
-    setMeta(m => ({ ...m, hexmapId: item.data?.hexmapId }));
+    setMeta(m => ({ ...m, hexmapId: item.data?.hexmapId, hexIcons: item.data?.hexIcons || {} }));
     const sel = editor.state.selection.from;
     editor.commands.setContent(item.data?.doc || '', { emitUpdate: false });
     try { editor.commands.setTextSelection(Math.min(sel, editor.state.doc.content.size - 1)); } catch { /* past the end */ }
@@ -431,12 +436,23 @@ export default function DocumentPage() {
   const stickyRef = useRef(null);
   const [stickyH, setStickyH] = useState(120);
   const [activePos, setActivePos] = useState(null);
+  // Outline width: drag its right edge (remembered in this browser)
+  const [outlineW, setOutlineW] = useState(() => { try { const v = Number(localStorage.getItem('hx_doc_outline_w')); return v >= 150 ? v : null; } catch { return null; } });
+  useEffect(() => { try { if (outlineW) localStorage.setItem('hx_doc_outline_w', String(outlineW)); else localStorage.removeItem('hx_doc_outline_w'); } catch { /* storage off */ } }, [outlineW]);
+  const startOutlineResize = e => {
+    e.preventDefault();
+    const startX = e.clientX, startW = outlineRef.current?.getBoundingClientRect().width || 220;
+    const move = ev => setOutlineW(Math.round(Math.max(150, Math.min(560, startW + ev.clientX - startX))));
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('doc-resizing'); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    document.body.classList.add('doc-resizing');
+  };
   const [folded, setFolded] = useState(() => new Set());   // chapter titles folded up
   // Settlement and dungeon headings show at any level; the filter lists just one kind
   const [placeFilter, setPlaceFilter] = useState(null);
   const placeCounts = Object.fromEntries(Object.keys(PLACE_KINDS).map(k => [k, outline.filter(h => h.place === k).length]));
   const anyPlaces = Object.values(placeCounts).some(Boolean);
-  useEffect(() => { if (placeFilter && !placeCounts[placeFilter]) setPlaceFilter(null); }, [placeFilter, placeCounts[placeFilter]]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (placeFilter && placeFilter !== 'hexes' && !placeCounts[placeFilter]) setPlaceFilter(null); }, [placeFilter, placeCounts[placeFilter]]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = outline.filter(h => h.level <= 2 || h.place);
   useEffect(() => {
     const el = stickyRef.current;
@@ -498,10 +514,33 @@ export default function DocumentPage() {
     const layerIds = (mapItem.data?.layers || [{ id: 'legacy' }]).map(l => l.id);
     return [...seen].flatMap(k => { const [q, r] = k.split(',').map(Number); return layerIds.map(layerId => ({ id: `${layerId}:${k}`, layerId, q, r, color: '#c9a84c' })); });
   }, [docDoc, mapItem]);
+  // "#XXYY" on the cursor's line (nearest one), so a map click can place it
+  const placeholderAtCursor = () => {
+    if (!editor) return null;
+    const { $from } = editor.state.selection;
+    const start = $from.start(), cur = $from.pos;
+    let best = null;
+    $from.parent.forEach((c, off) => {
+      if (!c.isText) return;
+      const re = /#XXYY\b/gi; let m;
+      while ((m = re.exec(c.text))) {
+        const from = start + off + m.index, d = Math.abs(from - cur);
+        if (!best || d < best.d) best = { from, to: from + 5, d, name: (/^\s*([^.\n]{1,80}?)\s*\./.exec(c.text.slice(m.index + 5)) || [])[1] || null };
+      }
+    });
+    return best;
+  };
   const onPanelHex = info => {
     if (!mapItem || !editor) return;
     const code = hexCode(mapOrigin(mapItem.data), info.q, info.r);
     if (mode === 'edit') {
+      const spot = placeholderAtCursor();
+      if (spot) {
+        if (!meta.hexmapId) setHexMap(mapItem.id);
+        editor.chain().focus().insertContentAt({ from: spot.from, to: spot.to }, { type: 'hexRef', attrs: { map: mapItem.id, q: info.q, r: info.r, code } }).run();
+        setPanelNote(`Placed${spot.name ? ` ${spot.name}` : ' this location'} at hex ${code}.`);
+        return;
+      }
       linkHexAtCursor(info.q, info.r);
       setPanelNote(`Linked hex ${code}.`);
       return;
@@ -589,6 +628,90 @@ export default function DocumentPage() {
     const dom = editor.view.nodeDOM(pos);
     dom?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     if (mode === 'edit') editor.chain().setTextSelection(pos + 1).run();
+  };
+
+  // ── Hex locations in the outline ── every hex this document links to, folded
+  // away by default, each with an emoji you choose to sort them into groups
+  const [hexIconFilter, setHexIconFilter] = useState(null);
+  const [iconPicker, setIconPicker] = useState(null);      // key of the hex being given an emoji
+  const hexCycle = useRef({});                             // key → which mention a click goes to next
+  // A location is written "#0104 Name of the place." — the name is the text
+  // after the hex link, up to the first full stop. "#XXYY Name." is a place
+  // that isn't on the map yet.
+  const { hexLocations, unplaced } = useMemo(() => {
+    if (!docDoc) return { hexLocations: [], unplaced: [] };
+    const byKey = new Map(), todo = [];
+    let heading = null;
+    const nameFrom = str => {
+      const m = /^\s*[-–—:,]?\s*([^.\n]{1,80}?)\s*\./.exec(str);
+      return m && /[\p{L}\p{N}]/u.test(m[1]) ? m[1].trim() : null;
+    };
+    const textAfter = (parent, index) => {
+      let str = '';
+      for (let i = index + 1; i < parent.childCount; i++) { const c = parent.child(i); if (!c.isText) break; str += c.text; if (str.includes('.')) break; }
+      return str;
+    };
+    docDoc.descendants((n, pos, parent, index) => {
+      if (parent === docDoc && n.type.name === 'heading') heading = n.textContent.trim().replace(/\.$/, '') || null;
+      if (n.type.name === 'hexRef') {
+        const k = `${n.attrs.map}:${n.attrs.q},${n.attrs.r}`;
+        if (!byKey.has(k)) byKey.set(k, { key: k, map: n.attrs.map, q: n.attrs.q, r: n.attrs.r, code: n.attrs.code, heading, mentions: [] });
+        let before = '';
+        for (let i = 0; i < index; i++) { const c = parent.child(i); before += c.isText ? c.text : '\u0000'; }
+        const lead = !before.trim();
+        // Only a link that starts its line ("#0104 Name.") or follows a label ("Location: #0104 Name.") names a place
+        const named = lead || /[:—–]\s*$/.test(before);
+        byKey.get(k).mentions.push({ pos, heading, name: named ? nameFrom(textAfter(parent, index)) : null, lead });
+        return false;
+      }
+      if (n.isText) {
+        const re = /#XXYY\b/gi; let m;
+        while ((m = re.exec(n.text))) {
+          const rest = n.text.slice(m.index + 5) + textAfter(parent, index);
+          todo.push({ key: `todo:${pos + m.index}`, pos: pos + m.index, heading, name: nameFrom(rest) });
+        }
+      }
+      return true;
+    });
+    const hexLocations = [...byKey.values()].map(h => {
+      // The mention that names the place: one starting its line, else any with a name
+      const def = h.mentions.find(x => x.lead && x.name) || h.mentions.find(x => x.name) || h.mentions[0];
+      const rest = h.mentions.filter(x => x !== def);
+      return { ...h, name: def.name, heading: def.heading, positions: [def.pos, ...rest.map(x => x.pos)] };
+    });
+    return { hexLocations, unplaced: todo };
+  }, [docDoc]);
+  const liveHexCode = h => (hexMapRef.current?.id === h.map ? hexCode(hexMapRef.current.origin, h.q, h.r) : h.code);
+  const hexIcons = meta.hexIcons || {};
+  const setHexIcon = (k, icon) => {
+    setMeta(m => { const next = { ...(m.hexIcons || {}) }; if (icon) next[k] = icon; else delete next[k]; return { ...m, hexIcons: next }; });
+    if (loadedRef.current && access !== 'view') setStatus('dirty');
+    setIconPicker(null);
+  };
+  const usedIcons = [...new Set(hexLocations.map(h => hexIcons[h.key]).filter(Boolean))]
+    .sort((a, b) => (HEX_ICONS.indexOf(a) + 1 || 999) - (HEX_ICONS.indexOf(b) + 1 || 999));
+  useEffect(() => { if (hexIconFilter && !usedIcons.includes(hexIconFilter) && !(hexIconFilter === 'unplaced' && unplaced.length)) setHexIconFilter(null); }, [hexIconFilter, usedIcons.join(''), unplaced.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Grouped by emoji (in the palette's order), then by hex number; hexes without one last
+  const hexRows = (hexIconFilter === 'unplaced' ? [] : hexLocations)
+    .filter(h => !hexIconFilter || hexIcons[h.key] === hexIconFilter)
+    .map(h => ({ ...h, icon: hexIcons[h.key] || null, codeNow: liveHexCode(h) }))
+    .sort((a, b) => {
+      const ia = a.icon ? (HEX_ICONS.indexOf(a.icon) + 1 || 900) : 1000, ib = b.icon ? (HEX_ICONS.indexOf(b.icon) + 1 || 900) : 1000;
+      return ia - ib || (a.icon || '').localeCompare(b.icon || '') || String(a.codeNow).localeCompare(String(b.codeNow));
+    });
+  const anyHexes = hexLocations.length > 0 || unplaced.length > 0;
+  useEffect(() => { if (placeFilter === 'hexes' && !anyHexes) setPlaceFilter(null); }, [placeFilter, anyHexes]);
+  const goToHex = h => {
+    if (!h.positions) h = { ...h, positions: [h.pos] };
+    const i = (hexCycle.current[h.key] || 0) % h.positions.length;
+    hexCycle.current[h.key] = i + 1;
+    const pos = h.positions[i];
+    if (!editor) return;
+    let dom = null;
+    try { dom = editor.view.nodeDOM(pos); } catch { /* stale */ }
+    dom?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    if (dom?.classList) { dom.classList.add('flash'); setTimeout(() => dom.classList.remove('flash'), 2000); }
+    if (mode === 'edit') { try { editor.chain().setTextSelection(pos + 1).run(); } catch { /* end of doc */ } }
   };
 
   if (!editor) return null;
@@ -847,7 +970,8 @@ export default function DocumentPage() {
 
       </div>
 
-      <div className={`doc-layout${pinned || mapOpen ? ' with-panel' : ''}${mapOpen ? ' with-map' : ''}${mapOpen && mapEditing ? ' map-editing' : ''}`}>
+      <div className={`doc-layout${pinned || mapOpen ? ' with-panel' : ''}${mapOpen ? ' with-map' : ''}${mapOpen && mapEditing ? ' map-editing' : ''}`}
+        style={outlineW ? { '--outline-w': `${outlineW}px` } : undefined}>
         <div className="doc-outline" ref={outlineRef} role="navigation" aria-label="Outline">
           <div className="doc-outline-title">
             Outline
@@ -858,17 +982,23 @@ export default function DocumentPage() {
               </button>
             )}
           </div>
-          {anyPlaces && (
+          {(anyPlaces || anyHexes) && (
             <div className="doc-outline-filter">
               <button className={!placeFilter ? 'on' : ''} onClick={() => setPlaceFilter(null)}>All</button>
               {Object.entries(PLACE_KINDS).filter(([k]) => placeCounts[k]).map(([k, v]) => (
                 <button key={k} className={`${placeFilter === k ? 'on' : ''} place-${k}`} onClick={() => setPlaceFilter(f => (f === k ? null : k))}
                   title={`Show only ${v.plural.toLowerCase()}`}>{v.icon} {placeCounts[k]}</button>
               ))}
+              {anyHexes && (
+                <button className={`${placeFilter === 'hexes' ? 'on' : ''} place-hexes`} onClick={() => setPlaceFilter(f => (f === 'hexes' ? null : 'hexes'))}
+                  title={`Show hex locations: ${hexLocations.length} on the map${unplaced.length ? `, ${unplaced.length} not placed yet (#XXYY)` : ''}`}>
+                  ⬡ {hexLocations.length}{unplaced.length > 0 && <span className="doc-outline-filter-extra"> +{unplaced.length}?</span>}
+                </button>
+              )}
             </div>
           )}
-          {!shown.length && <div className="adv-muted">Headings 1 and 2 you add appear here.</div>}
-          {placeFilter && outline.filter(h => h.place === placeFilter).map(h => (
+          {!shown.length && placeFilter !== 'hexes' && <div className="adv-muted">Headings 1 and 2 you add appear here.</div>}
+          {placeFilter && placeFilter !== 'hexes' && outline.filter(h => h.place === placeFilter).map(h => (
             <button key={h.pos} className={`doc-outline-item lvl2 place-${h.place}${h.pos === activePos ? ' active' : ''}`} title={h.text} onClick={() => goTo(h.pos)}>
               <span className="doc-outline-place">{PLACE_KINDS[h.place].icon}</span>{h.text}
             </button>
@@ -900,7 +1030,64 @@ export default function DocumentPage() {
               </div>
             );
           })}
+
+          {placeFilter === 'hexes' && (
+            <div className="doc-outline-hexes">
+              <>
+                  {(usedIcons.length > 0 || unplaced.length > 0) && (
+                    <div className="doc-outline-filter hexes">
+                      <button className={!hexIconFilter ? 'on' : ''} onClick={() => setHexIconFilter(null)}>All</button>
+                      {usedIcons.map(ic => (
+                        <button key={ic} className={hexIconFilter === ic ? 'on' : ''} onClick={() => setHexIconFilter(f => (f === ic ? null : ic))}>
+                          {ic} {hexLocations.filter(h => hexIcons[h.key] === ic).length}
+                        </button>
+                      ))}
+                      {unplaced.length > 0 && (
+                        <button className={`unplaced${hexIconFilter === 'unplaced' ? ' on' : ''}`} onClick={() => setHexIconFilter(f => (f === 'unplaced' ? null : 'unplaced'))}
+                          title="Locations written as #XXYY, not placed on the map yet">XXYY {unplaced.length}</button>
+                      )}
+                    </div>
+                  )}
+                  {hexRows.map((h, i) => (
+                    <div key={h.key} className={`doc-outline-hexrow${i > 0 && hexRows[i - 1].icon !== h.icon ? ' newgroup' : ''}`}>
+                      <button className={`doc-hexicon${h.icon ? ' set' : ''}`} title={`Go to hex ${h.codeNow}`} onClick={() => goToHex(h)}>{h.icon || '⬡'}</button>
+                      <button className="doc-outline-item doc-outline-hexitem" onClick={() => goToHex(h)}
+                        onMouseEnter={() => showHexOnPanel(`${h.map}:${h.q},${h.r}`)}
+                        title={`Hex ${h.codeNow}${h.name ? ` — ${h.name}` : ''}${h.heading ? ` (under “${h.heading}”)` : ''}${h.positions.length > 1 ? ` · mentioned ${h.positions.length} times (click again for the next)` : ''}`}>
+                        <b>{h.codeNow}</b>{(h.name || h.heading) && <span className={`doc-outline-hexwhere${h.name ? ' named' : ''}`}> {h.name || h.heading}</span>}
+                        {h.positions.length > 1 && <span className="doc-outline-hexn">×{h.positions.length}</span>}
+                      </button>
+                      {access !== 'view' && (
+                        <button className={`doc-hexicon-edit${iconPicker === h.key ? ' on' : ''}`} title={h.icon ? 'Change this hex’s emoji' : 'Give this hex an emoji to group it'}
+                          onClick={() => setIconPicker(p => (p === h.key ? null : h.key))}>☺</button>
+                      )}
+                      {iconPicker === h.key && (
+                        <div className="doc-iconpicker" onMouseLeave={() => setIconPicker(null)}>
+                          {HEX_ICONS.map(ic => (
+                            <button key={ic} className={h.icon === ic ? 'on' : ''} onClick={() => setHexIcon(h.key, ic)}>{ic}</button>
+                          ))}
+                          <input placeholder="Other…" maxLength={8} title="Type or paste any emoji, then press Enter"
+                            onKeyDown={e => { if (e.key === 'Enter' && e.currentTarget.value.trim()) setHexIcon(h.key, firstGrapheme(e.currentTarget.value.trim())); if (e.key === 'Escape') setIconPicker(null); }} />
+                          {h.icon && <button className="doc-iconpicker-clear" onClick={() => setHexIcon(h.key, null)}>None</button>}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {(!hexIconFilter || hexIconFilter === 'unplaced') && unplaced.map((u, i) => (
+                    <div key={u.key} className={`doc-outline-hexrow unplaced${i === 0 && hexRows.length ? ' newgroup' : ''}`}>
+                      <button className="doc-hexicon" title="Go to it" onClick={() => goToHex(u)}>?</button>
+                      <button className="doc-outline-item doc-outline-hexitem" onClick={() => goToHex(u)}
+                        title={`Not on the map yet${u.heading ? ` (under “${u.heading}”)` : ''}. Click to go there, then click a hex on the map beside the page to place it.`}>
+                        <b>XXYY</b><span className={`doc-outline-hexwhere${u.name ? ' named' : ''}`}> {u.name || u.heading || 'Unnamed'}</span>
+                      </button>
+                    </div>
+                  ))}
+              </>
+            </div>
+          )}
         </div>
+        <div className="doc-outline-resize" onPointerDown={startOutlineResize} onDoubleClick={() => setOutlineW(null)}
+          title="Drag to resize the outline · double-click to reset" />
 
         <div className={`doc-page ${mode}`} onMouseOver={onMouseOver} onMouseOut={onMouseOut} onClick={onClick}>
           <EditorContent editor={ed} />
@@ -935,7 +1122,9 @@ export default function DocumentPage() {
                 </div>
                 {mapItem && (
                   <div className={`doc-mappanel-here${curHex ? ' on' : ''}`}>
-                    {curHex ? (
+                    {mode === 'edit' && placeholderAtCursor() ? (
+                      <span className="doc-mappanel-placehint">This line has <b>#XXYY</b> — click a hex on the map to place it.</span>
+                    ) : curHex ? (
                       <>
                         <span className="doc-mappanel-here-label">{mode === 'edit' ? 'Writing about' : 'This section'}</span>
                         <b>⬡{curCode}</b>

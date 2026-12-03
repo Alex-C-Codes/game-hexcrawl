@@ -34,8 +34,8 @@
 .doc-tb-swatch.sidebar { background: #7a6a50; }
 
 /* Layout: outline · page · pinned panel */
-.doc-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; padding: 24px 20px 80px; max-width: 1500px; margin: 0 auto; }
-.doc-layout.with-panel { grid-template-columns: 220px minmax(0, 1fr) 380px; }
+.doc-layout { position: relative; display: grid; grid-template-columns: var(--outline-w, 220px) minmax(0, 1fr); gap: 24px; padding: 24px 20px 80px; max-width: 1500px; margin: 0 auto; }
+.doc-layout.with-panel { grid-template-columns: var(--outline-w, 220px) minmax(0, 1fr) 380px; }
 .doc-outline { position: sticky; top: 120px; align-self: start; max-height: calc(100vh - 140px); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .doc-outline-title { color: #8a8070; font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 6px; }
 .doc-outline-item {
@@ -362,7 +362,7 @@
 .doc-printlike .doc-link.doc-hex { color: #2a5a2a; border-bottom: none; }
 
 /* Map panel beside the page */
-.doc-layout.with-map { grid-template-columns: 200px minmax(0, 1fr) minmax(340px, 32vw); }
+.doc-layout.with-map { grid-template-columns: var(--outline-w, 200px) minmax(0, 1fr) minmax(340px, 32vw); }
 .doc-side { position: sticky; align-self: start; display: flex; flex-direction: column; gap: 10px; min-width: 0;
   top: calc(var(--nav-h, 64px) + var(--sticky-h, 120px) + 14px); height: calc(100vh - var(--nav-h, 64px) - var(--sticky-h, 120px) - 28px); }
 .doc-side .doc-panel { position: static; max-height: none; flex: 0 1 auto; min-height: 0; overflow-y: auto; }
@@ -434,3 +434,63 @@
 .doc-outline-filter button.on { color: #f0d890; border-color: #c9a84c; background: rgba(201,168,76,0.1); }
 .doc-outline-filter button.place-settlement.on { color: #b8e0a4; border-color: #6a9a52; background: rgba(90,140,70,0.14); }
 .doc-outline-filter button.place-dungeon.on { color: #f0b8a8; border-color: #9a5a48; background: rgba(150,70,50,0.14); }
+
+/* Hex locations in the outline */
+.doc-outline-hexes { margin-top: 10px; padding-top: 6px; border-top: 1px solid #2a2418; }
+.doc-outline-hexhead { color: #9cc88a !important; font-size: 0.8rem; }
+.doc-outline-hexes .doc-outline-filter { margin: 4px 0 6px 16px; }
+.doc-outline-hexrow { position: relative; display: flex; align-items: center; min-width: 0; padding-left: 12px; }
+.doc-outline-hexrow.newgroup { margin-top: 5px; }
+.doc-hexicon { flex: none; width: 24px; height: 22px; background: none; border: 1px dashed transparent; border-radius: 4px; color: #4a7a4a; cursor: pointer; font-size: 0.86rem; padding: 0; line-height: 1; }
+.doc-hexicon:hover:not(:disabled) { border-color: #4a6a3a; }
+.doc-hexicon.set { color: inherit; }
+.doc-hexicon:disabled { cursor: default; }
+.doc-outline-hexitem { flex: 1; min-width: 0; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-outline-hexitem b { color: #9cc88a; font-weight: normal; letter-spacing: 0.04em; }
+.doc-outline-hexwhere { color: #8a8070; }
+.doc-outline-hexn { color: #6a6050; font-size: 0.68rem; margin-left: 4px; }
+.doc-iconpicker { position: absolute; left: 10px; top: 24px; z-index: 5; width: 196px; display: flex; flex-wrap: wrap; gap: 2px; padding: 6px;
+  background: #15120d; border: 1px solid #4a3c20; border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
+.doc-iconpicker button { width: 28px; height: 28px; background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font-size: 0.95rem; padding: 0; }
+.doc-iconpicker button:hover, .doc-iconpicker button.on { border-color: #c9a84c; background: rgba(201,168,76,0.1); }
+.doc-iconpicker input { flex: 1; min-width: 0; margin-top: 4px; background: #0e0c0a; color: #e6dfcf; border: 1px solid #4a3c20; border-radius: 3px; padding: 3px 6px; font-family: Georgia, serif; font-size: 0.78rem; }
+.doc-iconpicker .doc-iconpicker-clear { width: auto; margin-top: 4px; padding: 0 8px; font-family: Georgia, serif; font-size: 0.72rem; color: #8a8070; }
+/* the outline scrolls, so the picker opens in place below its row */
+.doc-outline-hexrow { flex-wrap: wrap; }
+.doc-iconpicker { position: static; flex-basis: 100%; width: auto; margin: 4px 0 6px; box-shadow: none; }
+
+/* Drag the outline's right edge to resize it */
+.doc-outline-resize { position: absolute; top: 24px; bottom: 0; left: calc(20px + var(--outline-w, 220px) + 9px); width: 7px; cursor: col-resize; z-index: 3; border-radius: 3px; }
+.doc-layout.with-map .doc-outline-resize { left: calc(20px + var(--outline-w, 200px) + 9px); }
+.doc-outline-resize:hover, body.doc-resizing .doc-outline-resize { background: linear-gradient(90deg, transparent 2px, rgba(201,168,76,0.45) 2px, rgba(201,168,76,0.45) 5px, transparent 5px); }
+body.doc-resizing { cursor: col-resize; user-select: none; }
+.doc-layout.map-editing .doc-outline-resize { display: none; }
+@media (max-width: 1100px) { .doc-outline-resize { display: none; } }
+@media print { .doc-outline-resize { display: none; } }
+
+/* Location names and #XXYY placeholders */
+.doc-outline-hexwhere.named { color: #d8ccb0; }
+.doc-outline-count.unplaced { color: #e0a060; border-color: #6a4a28; }
+.doc-outline-hexrow.unplaced .doc-hexicon { color: #e0a060; cursor: default; text-align: center; line-height: 22px; }
+.doc-outline-hexrow.unplaced b { color: #e0a060 !important; }
+.doc-outline-filter button.unplaced { color: #e0a060; }
+.doc-outline-filter button.unplaced.on { border-color: #c08040; background: rgba(224,160,96,0.1); }
+.doc-mappanel-placehint { color: #f0c890; }
+.doc-mappanel-placehint b { color: #e0a060 !important; font-size: 0.86rem !important; }
+
+/* Minor dungeons */
+.doc-body [data-place="minor_dungeon"]::after { color: #d8b088; border-color: #6a5030; background: rgba(150,110,60,0.12); }
+.doc-outline-filter button.place-minor_dungeon.on { color: #f0d0a8; border-color: #9a7448; background: rgba(150,110,60,0.14); }
+/* Hex locations as an outline filter */
+.doc-outline-filter button.place-hexes { color: #9cc88a; }
+.doc-outline-filter button.place-hexes.on { color: #b8e0a4; border-color: #6a9a52; background: rgba(90,140,70,0.14); }
+.doc-outline-filter-extra { color: #e0a060; }
+.doc-outline-hexes { margin-top: 0; padding-top: 0; border-top: none; }
+.doc-outline-hexes .doc-outline-filter { margin: 0 0 6px; }
+/* Row click goes to the hex; the emoji is set from a small button that shows on hover */
+.doc-hexicon { cursor: pointer; }
+.doc-hexicon:hover { border-color: #4a6a3a; }
+.doc-hexicon-edit { flex: none; width: 22px; height: 22px; background: none; border: 1px solid transparent; border-radius: 4px; color: #6a6050; cursor: pointer; font-size: 0.82rem; padding: 0; opacity: 0; }
+.doc-outline-hexrow:hover .doc-hexicon-edit, .doc-hexicon-edit.on, .doc-hexicon-edit:focus-visible { opacity: 1; }
+.doc-hexicon-edit:hover, .doc-hexicon-edit.on { color: #c9a84c; border-color: #4a3c20; }
+@media (hover: none) { .doc-hexicon-edit { opacity: 1; } }

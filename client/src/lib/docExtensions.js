@@ -433,8 +433,9 @@ export function makeHexRef({ getHexMap, onNeedMap } = {}) {
 // ── Heading types ── mark a heading as a settlement or a dungeon. Stored on the
 // heading as `place`; the outline shows an icon and can list just those.
 export const PLACE_KINDS = {
-  settlement: { label: 'Settlement', plural: 'Settlements', icon: '🏘' },
-  dungeon:    { label: 'Dungeon',    plural: 'Dungeons',    icon: '🗝' },
+  settlement:    { label: 'Settlement',    plural: 'Settlements',    icon: '🏘' },
+  dungeon:       { label: 'Major dungeon', plural: 'Major dungeons', icon: '🗝' },
+  minor_dungeon: { label: 'Minor dungeon', plural: 'Minor dungeons', icon: '🕳' },
 };
 export const HeadingPlace = TiptapExtension.create({
   name: 'headingPlace',
